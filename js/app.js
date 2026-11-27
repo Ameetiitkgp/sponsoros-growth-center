@@ -222,7 +222,12 @@ function weeklyMoves(d) {
   const due = addDays(state.asOf, 2) > MAX ? MAX : addDays(state.asOf, 2);
   const ownerId = (name) => d.team.find((t) => t.owner_name === name)?.owner_id ?? d.team[0]?.owner_id;
   const sum = (rows, k) => rows.reduce((a, r) => a + Number(r[k] || 0), 0);
-  const list = (rows, f, n = 3) => rows.slice(0, n).map(f).join(", ") + (rows.length > n ? ` and ${rows.length - n} more` : "");
+  const list = (rows, f, n = 3) => {
+    const items = rows.slice(0, n).map(f);
+    if (rows.length > n) return items.join(", ") + ` and ${rows.length - n} more`;
+    return items.length > 1 ? items.slice(0, -1).join(", ") + " and " + items[items.length - 1] : items.join("");
+  };
+  const ruleVal = (r) => (r.rule_id === "R4" ? lakh(r.value) + "/h" : r.rule_id === "R3" ? pct(r.value) : Number(r.value).toFixed(2));
   const preFest = state.asOf < FEST;
   const risk = d.cash.filter((r) => Number(r.at_risk_inr) > 0).sort((a, b) => b.at_risk_inr - a.at_risk_inr);
   if (risk.length && preFest) moves.push({ impact: sum(risk, "at_risk_inr"), tag: "Collections", sim: true,
@@ -246,8 +251,8 @@ function weeklyMoves(d) {
     const hrs = Math.round(sum(stops, "team_hours_sim"));
     const r1 = d.rules.filter((r) => r.status === "stop" && stops.some((c) => c.campaign_id === r.campaign_id));
     moves.push({ impact: 0, tag: "Reallocate", hours: hrs,
-      title: `Stop ${list(stops, (c) => c.campaign_name, 2)} and move the hours to warm intros`,
-      why: `Stop rules fired (${list(r1, (r) => `${r.campaign_name} ${r.rule_id} ${r.rule_id === "R4" ? lakh(r.value) : Number(r.value).toFixed(2)}`, 3)}). ${int(stops.reduce((a, c) => a + Number(c.confirmed_deals || 0), 0))} confirmed deals from ${int(hrs)} simulated hours so far.`,
+      title: `Stop ${list(stops, (c) => c.campaign_name, 2)}; move the hours to warm intros`,
+      why: `Stop rules fired (${list(r1, (r) => `${r.campaign_name} ${r.rule_id} ${ruleVal(r)}`, 3)}). ${int(stops.reduce((a, c) => a + Number(c.confirmed_deals || 0), 0))} confirmed deals from ${int(hrs)} simulated hours so far.`,
       task: { title: `Pause ${stops[0].campaign_name}; shift its hours to Warm Partner Introductions`, owner_id: stops[0].owner_id, campaign_id: stops[0].campaign_id } });
   }
   const stale = d.pipeline.filter((r) => r.stale && r.support_type === "cash" && (r.days_left_to_sign === undefined || r.days_left_to_sign === null || r.days_left_to_sign >= 0));
