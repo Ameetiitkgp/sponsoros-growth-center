@@ -1,0 +1,244 @@
+{
+ "calibration": {
+  "hours_per_brand": {
+   "cold": 2.88,
+   "warm": 6.06,
+   "inbound": 5.58
+  },
+  "warm_intros_per_person_week": 0.592,
+  "inbound_per_week": 1.49,
+  "planning_rates": {
+   "warm": 0.6207,
+   "inbound": 0.4211,
+   "cold": 0.0067
+  },
+  "size_mult": {
+   "GCCs / Tech hiring": 0.624,
+   "Startups / D2C": 0.796,
+   "Local businesses": 1.0,
+   "VC / Portfolio": 0.646
+  },
+  "avg_hist_deal": 93333
+ },
+ "base": {
+  "scenario": {
+   "name": "Base: historical conversion, productivity, current terms",
+   "stretch_prospects": false,
+   "warm_mult": 1.0,
+   "productivity": 1.0,
+   "gcc_mode": null,
+   "terms": "current",
+   "docs_at_signing": false
+  },
+  "sims": 10000,
+  "cash_p10": 949189.0255737877,
+  "cash_p50": 1734273.254964907,
+  "cash_p90": 2729642.048873347,
+  "cash_mean": 1792503.2908128325,
+  "cash_t7_p50": 1396521.8183494695,
+  "signed_p50": 3679384.3944360586,
+  "wins_p50": 20,
+  "wins_mean": 20.1818,
+  "collect_ratio_mean": 0.478884972270518,
+  "p_hit_28L": 0.0862,
+  "p_hit_42L": 0.002,
+  "growth_hours_used": 720,
+  "growth_hours_available": 720,
+  "ops_hours_needed": 81,
+  "ops_hours_available": 240,
+  "prospects_worked": 140,
+  "universe": 400,
+  "worked": {
+   "GCCs / Tech hiring": {
+    "warm": 8.3,
+    "inbound": 3.0,
+    "cold": 79.4
+   },
+   "Startups / D2C": {
+    "warm": 12.4,
+    "inbound": 4.5,
+    "cold": 0.0
+   },
+   "Local businesses": {
+    "warm": 9.9,
+    "inbound": 3.6,
+    "cold": 0.0
+   },
+   "VC / Portfolio": {
+    "warm": 2.5,
+    "inbound": 0.9,
+    "cold": 27.5
+   }
+  },
+  "segment_cash_mean": {
+   "GCCs / Tech hiring": 402869.23390733596,
+   "Startups / D2C": 934677.3496534895,
+   "Local businesses": 218265.47546875544,
+   "VC / Portfolio": 236691.23178325166
+  }
+ },
+ "stretch": {
+  "scenario": {
+   "name": "Vendor documents collected at signing",
+   "stretch_prospects": true,
+   "warm_mult": 1.8,
+   "productivity": 1.5,
+   "gcc_mode": 500000,
+   "terms": "proposed",
+   "docs_at_signing": true
+  },
+  "sims": 10000,
+  "cash_p10": 2782346.418246269,
+  "cash_p50": 4186768.4245777396,
+  "cash_p90": 5846875.696246284,
+  "cash_mean": 4265404.22324635,
+  "cash_t7_p50": 3562141.0740997684,
+  "signed_p50": 6159658.561569336,
+  "wins_p50": 32,
+  "wins_mean": 32.5769,
+  "collect_ratio_mean": 0.6820890904519427,
+  "p_hit_28L": 0.8963,
+  "p_hit_42L": 0.4953,
+  "growth_hours_used": 720,
+  "growth_hours_available": 720,
+  "ops_hours_needed": 130,
+  "ops_hours_available": 240,
+  "prospects_worked": 157,
+  "universe": 500,
+  "worked": {
+   "GCCs / Tech hiring": {
+    "warm": 14.9,
+    "inbound": 3.0,
+    "cold": 97.2
+   },
+   "Startups / D2C": {
+    "warm": 22.1,
+    "inbound": 4.4,
+    "cold": 0.0
+   },
+   "Local businesses": {
+    "warm": 17.9,
+    "inbound": 3.6,
+    "cold": 0.0
+   },
+   "VC / Portfolio": {
+    "warm": 4.8,
+    "inbound": 1.0,
+    "cold": 0.0
+   }
+  },
+  "segment_cash_mean": {
+   "GCCs / Tech hiring": 1329826.1368453645,
+   "Startups / D2C": 1957976.6568984515,
+   "Local businesses": 441392.3638710626,
+   "VC / Portfolio": 536209.065631471
+  }
+ },
+ "waterfall": [
+  {
+   "lever": "Base",
+   "cash_p50": 1734273.254964907
+  },
+  {
+   "lever": "Stretch prospect volumes (500) + 50% higher outreach productivity",
+   "cash_p50": 1755451.479420283,
+   "delta": 21178.224455376156,
+   "wins_p50": 20,
+   "signed_p50": 3716451.072010999
+  },
+  {
+   "lever": "Warm-intro supply x1.8 (alumni, VC and creator network program)",
+   "cash_p50": 2847582.264624512,
+   "delta": 1092130.7852042287,
+   "wins_p50": 32,
+   "signed_p50": 5971639.637885464
+  },
+  {
+   "lever": "Higher-value GCC package (Rs 5L)",
+   "cash_p50": 2885631.8921638755,
+   "delta": 38049.62753936369,
+   "wins_p50": 32,
+   "signed_p50": 6122476.140147396
+  },
+  {
+   "lever": "Proposed terms: 50% advance + Net 15, local prepaid",
+   "cash_p50": 3705117.49916663,
+   "delta": 819485.6070027547,
+   "wins_p50": 32,
+   "signed_p50": 6164715.173640472
+  },
+  {
+   "lever": "Vendor documents collected at signing",
+   "cash_p50": 4186768.4245777396,
+   "delta": 481650.92541110935,
+   "wins_p50": 32,
+   "signed_p50": 6159658.561569336
+  }
+ ],
+ "alone": [
+  {
+   "lever": "Stretch prospect volumes (500) + 50% higher outreach productivity",
+   "cash_p50": 1736621.054311716
+  },
+  {
+   "lever": "Warm-intro supply x1.8 (alumni, VC and creator network program)",
+   "cash_p50": 2821566.522110401
+  },
+  {
+   "lever": "Higher-value GCC package (Rs 5L)",
+   "cash_p50": 1758677.529766549
+  },
+  {
+   "lever": "Proposed terms: 50% advance + Net 15, local prepaid",
+   "cash_p50": 2241047.8090051673
+  },
+  {
+   "lever": "Vendor documents collected at signing",
+   "cash_p50": 1943255.8530712924
+  }
+ ],
+ "sign_by_base": {
+  "GCCs / Tech hiring": {
+   "lag_days": 59.0,
+   "sign_by_for_fest": "2026-12-17",
+   "sign_by_for_t7": "2026-12-10"
+  },
+  "Startups / D2C": {
+   "lag_days": 40.8,
+   "sign_by_for_fest": "2027-01-04",
+   "sign_by_for_t7": "2026-12-28"
+  },
+  "Local businesses": {
+   "lag_days": 35.2,
+   "sign_by_for_fest": "2027-01-09",
+   "sign_by_for_t7": "2027-01-02"
+  },
+  "VC / Portfolio": {
+   "lag_days": 45.0,
+   "sign_by_for_fest": "2026-12-31",
+   "sign_by_for_t7": "2026-12-24"
+  }
+ },
+ "sign_by_stretch": {
+  "GCCs / Tech hiring": {
+   "lag_days": 30.0,
+   "sign_by_for_fest": "2027-01-15",
+   "sign_by_for_t7": "2027-01-08"
+  },
+  "Startups / D2C": {
+   "lag_days": 20.2,
+   "sign_by_for_fest": "2027-01-24",
+   "sign_by_for_t7": "2027-01-17"
+  },
+  "Local businesses": {
+   "lag_days": 1.0,
+   "sign_by_for_fest": "2027-02-13",
+   "sign_by_for_t7": "2027-02-06"
+  },
+  "VC / Portfolio": {
+   "lag_days": 23.0,
+   "sign_by_for_fest": "2027-01-22",
+   "sign_by_for_t7": "2027-01-15"
+  }
+ }
+}
