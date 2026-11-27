@@ -8,7 +8,8 @@ const SUGGEST = [
   "Why are we behind, and what should we do?",
   "Which signed deals may pay after the fest?",
   "What is the probability we hit the base cash target?",
-  "Backtest our rules: were 1 March signals right by 20 April?",
+  "If we require 50% advance and cap terms at 15 days, how much more cash lands before the fest?",
+  "How accurate has the cash forecast been?",
   "How much cash have we actually received in the bank?",
 ];
 
@@ -39,7 +40,13 @@ async function send(text) {
   msgs.push(pending);
   busy = true; renderChat(); tick();
   try {
-    const resp = await api.chat(state.ws, state.asOf, text, history);
+    pending.steps = [];
+    const resp = await api.chat(state.ws, state.asOf, text, history, (ev) => {
+      if (ev.type === "route") pending.agents = ev.agents;
+      const line = ev.type === "tool" ? `${ev.agent}: ${ev.text}` : ev.text;
+      if (line && pending.steps[pending.steps.length - 1] !== line) pending.steps.push(line);
+      renderPending();
+    });
     Object.assign(pending, { pending: false, resp });
     if (resp.proposals?.length) toast(`${resp.proposals.length} proposal(s) ready for your approval`, "ok");
   } catch (e) {
@@ -47,6 +54,12 @@ async function send(text) {
   } finally {
     busy = false; save(); renderChat();
   }
+}
+
+function renderPending() {
+  const idx = msgs.findIndex((m) => m.pending);
+  const el = document.querySelector(`#chat [data-pending="${idx}"]`);
+  if (el) { el.outerHTML = answerCard(msgs[idx], idx); const box = document.querySelector("#chat-msgs"); box.scrollTop = box.scrollHeight; }
 }
 
 let timer;
@@ -117,7 +130,13 @@ function editFields(p) {
 }
 
 function answerCard(m, idx) {
-  if (m.pending) return `<div class="msg bot"><div class="thinking"><span class="spin"></span> Agents working… <span class="elapsed">0s</span><div class="small muted">Routing → tools (SQL on your workspace) → number check</div></div></div>`;
+  if (m.pending) {
+    const steps = (m.steps || []).slice(-6);
+    return `<div class="msg bot" data-pending="${idx}"><div class="thinking">
+      <div>${(m.agents || []).map((a) => badge(a, "agent")).join(" ") || '<span class="spin"></span>'} <b>Working</b> <span class="elapsed">${Math.round((Date.now() - (m.started || Date.now())) / 1000)}s</span></div>
+      <ol class="steps">${steps.length ? steps.map((s, i) => `<li class="${i === steps.length - 1 ? "now" : "done"}">${esc(s)}</li>`).join("") : `<li class="now">Connecting…</li>`}</ol>
+    </div></div>`;
+  }
   if (m.error) return `<div class="msg bot err">Couldn't get an answer: ${esc(m.error)} <button class="btn sm ghost" data-retry="${esc(m.retry)}" data-idx="${idx}">Retry</button></div>`;
   const r = m.resp || {};
   const v = r.verification || {};
@@ -146,6 +165,7 @@ function answerCard(m, idx) {
     ${ev ? `<details><summary>Evidence (${(r.evidence || []).length})</summary><ul class="small">${ev}</ul></details>` : ""}
     ${as ? `<details><summary>Assumptions</summary><ul class="small plain">${as}</ul></details>` : ""}
     ${gaps ? `<details open><summary>What the data cannot tell us</summary><ul class="small">${gaps}</ul></details>` : ""}
+    ${r.cached ? `<p class="small muted">Instant answer: same question on unchanged data (cached). Any edit to your workspace clears it.</p>` : ""}
     ${trace ? `<details><summary>Show work (${(r.trace || []).length} tool calls${r.ms ? `, ${(r.ms / 1000).toFixed(1)}s` : ""})</summary><ul class="small trace">${trace}</ul><p class="small muted">Model: ${esc(r.model || "–")} · as of ${esc(r.as_of || m.as_of)}</p></details>` : ""}
     ${(r.follow_ups || []).length ? `<div class="chips">${r.follow_ups.map((f) => `<button class="chip" data-ask="${esc(f)}">${esc(f)}</button>`).join("")}</div>` : ""}
   </div>`;

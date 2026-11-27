@@ -2,7 +2,7 @@
 // Reads run in read-only transactions; the copilot can only PROPOSE writes (a human approves in the UI).
 import { checkDate, num, readOnly, sql, UserError } from "./db.ts";
 import { round, shrink, wilson } from "./stats.ts";
-import { forecastCash } from "./forecast.ts";
+import { forecastBacktest, forecastCash, planLevers } from "./forecast.ts";
 
 type Row = Record<string, any>;
 export interface Ctx { ws: string; asOf: string }
@@ -92,6 +92,8 @@ export const DECLS: Record<string, Row> = {
   cash_ledger: { name: "cash_ledger", description: "SIMULATED payment ledger for confirmed cash deals as of a date: amount, advance %, terms, onboarding, paid to date, paid before fest, unpaid, at risk of arriving after fest. Includes totals.", parameters: { type: "OBJECT", properties: { as_of: ASOF, filters: FILTERS } } },
   pipeline_feasibility: { name: "pipeline_feasibility", description: "Open opportunities with stage odds, weighted value, days in stage, staleness and whether cash could still arrive before fest if signed now (SIMULATED cycle).", parameters: { type: "OBJECT", properties: { as_of: ASOF } } },
   forecast_cash: { name: "forecast_cash", description: "Seeded Monte Carlo forecast of cash collected before fest opening: P10/P50/P90, probability of hitting base and stretch targets, contributions and top driver deals. SIMULATED.", parameters: { type: "OBJECT", properties: { as_of: ASOF, sims: I("500-20000, default 5000"), target_inr: N("optional custom target") } } },
+  plan_cash_levers: { name: "plan_cash_levers", description: "What-if planner for CASH BEFORE FEST: simulate policy levers (require an advance %, cap payment terms, collect vendor docs at signing to cap onboarding days, renegotiate already-signed deals, revive stale deals). Returns P50 now vs with levers, probability of hitting the base target, and each lever's effect alone. SIMULATED.", parameters: { type: "OBJECT", properties: { advance_pct_min: N("minimum advance % to require (0-100)"), max_terms_days: N("cap on payment terms in days"), onboarding_days_max: N("max vendor onboarding days if documents are collected at signing"), apply_to_signed: { type: "BOOLEAN", description: "also renegotiate signed unpaid deals" }, revive_stale: { type: "BOOLEAN", description: "re-engage deals idle >14 days" }, as_of: ASOF } } },
+  forecast_backtest: { name: "forecast_backtest", description: "How accurate is the cash forecast? Forecasts made at past dates (no leakage) vs the simulated cash actually collected before the fest, plus the error of the older pooled (one win rate for all deals) model.", parameters: { type: "OBJECT", properties: { dates: { type: "ARRAY", items: S("YYYY-MM-DD"), description: "1-5 forecast dates, default 2025-03-01, 2025-03-15, 2025-03-31" } } } },
   evaluate_rules: { name: "evaluate_rules", description: "Slide 3 decision rules evaluated live per campaign: value vs scale/stop thresholds, sample vs minimum, status scale|change|stop|insufficient_sample and recommended action.", parameters: { type: "OBJECT", properties: { as_of: ASOF, campaign: S("optional campaign id or name") } } },
   simulate_reallocation: { name: "simulate_reallocation", description: "What-if: move team hours per week from one campaign to another until fest. Uses value per team-hour with small-sample shrinkage and diminishing returns; returns expected incremental confirmed value and cash. SIMULATED hours.", parameters: { type: "OBJECT", properties: { from_campaign: S("campaign id or name"), to_campaign: S("campaign id or name"), hours_per_week: N("hours moved per week"), as_of: ASOF }, required: ["from_campaign", "to_campaign", "hours_per_week"] } },
   backtest: { name: "backtest", description: "No-leakage backtest: rule statuses using ONLY data up to decision_date, then what each campaign actually produced between decision_date and outcome_date. Use to judge whether early signals were right.", parameters: { type: "OBJECT", properties: { decision_date: S("YYYY-MM-DD"), outcome_date: S("YYYY-MM-DD") }, required: ["decision_date", "outcome_date"] } },
@@ -112,8 +114,8 @@ export const DECLS: Record<string, Row> = {
 
 export const AGENT_TOOLS: Record<string, string[]> = {
   analyst: ["list_entities", "get_kpis", "query_metric", "compare_dates", "conversion_rate", "list_records", "what_changed", "stage_outcomes", "get_assumptions", "final_answer"],
-  collections: ["list_entities", "get_kpis", "cash_ledger", "pipeline_feasibility", "forecast_cash", "list_records", "query_metric", "get_assumptions", "final_answer"],
-  execution: ["list_entities", "get_kpis", "evaluate_rules", "simulate_reallocation", "backtest", "conversion_rate", "query_metric", "list_records", "list_tasks", "get_assumptions", "propose_task", "propose_deal_update", "propose_campaign_update", "propose_rule_update", "final_answer"],
+  collections: ["list_entities", "get_kpis", "cash_ledger", "pipeline_feasibility", "forecast_cash", "plan_cash_levers", "forecast_backtest", "list_records", "query_metric", "get_assumptions", "final_answer"],
+  execution: ["list_entities", "get_kpis", "evaluate_rules", "simulate_reallocation", "plan_cash_levers", "backtest", "conversion_rate", "query_metric", "list_records", "list_tasks", "get_assumptions", "propose_task", "propose_deal_update", "propose_campaign_update", "propose_rule_update", "final_answer"],
 };
 
 // ---------- executors ----------
@@ -227,9 +229,20 @@ export async function runTool(name: string, a: Row, ctx: Ctx, proposals: Row[]):
       const sum = (fn: (r: Row) => boolean, k: string) => rows.filter(fn).reduce((s, r) => s + Number(r[k] || 0), 0);
       return { as_of: d, open_deals: rows.length, open_value_inr: sum(() => true, "proposed_value_inr"), weighted_value_inr: Math.round(sum(() => true, "weighted_value")),
         cash_feasible_before_fest_value_inr: sum((r) => r.cash_before_fest_feasible, "proposed_value_inr"), stale_deals: rows.filter((r) => r.stale).length, rows: rows.slice(0, 40),
-        note: "expected_cash_date = as_of + median days to confirm + 1 + onboarding + (terms unless advance). SIMULATED cycle." };
+        note: "p_confirm = win rate of the deal's channel group (Beta(1,1) prior) x0.6 if idle >14 days. expected_cash_date = as_of + median days to confirm + 1 + onboarding + (terms unless advance). sign_by = last day to sign for the first payment to land before the fest. SIMULATED cycle." };
     }
     case "forecast_cash": return await forecastCash(ws, asOf(ctx, a), a.sims, a.target_inr);
+    case "plan_cash_levers": {
+      const lv: Row = {};
+      for (const k of ["advance_pct_min", "max_terms_days", "onboarding_days_max"]) if (a[k] !== undefined && a[k] !== null && a[k] !== "") { const v = Number(a[k]); if (!(v >= 0 && v <= 100)) throw new UserError(`${k} must be between 0 and 100`); lv[k] = v; }
+      for (const k of ["apply_to_signed", "revive_stale"]) if (a[k] === true) lv[k] = true;
+      if (!Object.keys(lv).length) throw new UserError("Give at least one lever, e.g. advance_pct_min: 50 or max_terms_days: 15");
+      return await planLevers(ws, asOf(ctx, a), lv);
+    }
+    case "forecast_backtest": {
+      const ds = (Array.isArray(a.dates) && a.dates.length ? a.dates : ["2025-03-01", "2025-03-15", "2025-03-31"]).slice(0, 5).map((d: unknown) => checkDate(d, "date"));
+      return await forecastBacktest(ws, ds);
+    }
     case "evaluate_rules": {
       const d = asOf(ctx, a);
       let rows = num(await readOnly((tx) => tx`select * from gc.evaluate_rules(${ws}, ${d}::date)`)) as Row[];

@@ -1,8 +1,8 @@
 // SponsorOS Growth Center API (Supabase Edge Function).
 // One endpoint, JSON body {action, ws, ...}. The browser never sees database credentials or the LLM key.
 import { checkDate, checkWs, num, readOnly, sql, UserError } from "./db.ts";
-import { chat } from "./agents.ts";
-import { forecastCash } from "./forecast.ts";
+import { chat, Emit } from "./agents.ts";
+import { forecastBacktest, forecastCash, Levers, planLevers } from "./forecast.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -21,6 +21,51 @@ function rateLimit(key: string, max: number, windowMs: number) {
 }
 
 type Row = Record<string, any>;
+
+// ---- copilot cache + daily cost cap (tolerant: if the tables are missing, the copilot still works) ----
+async function sha(text: string) {
+  const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, "0")).join("");
+}
+async function cacheKey(ws: string, asOf: string, msg: string, history: Row[]) {
+  const [v] = await sql`select gc.ws_version(${ws}) v`;
+  const norm = msg.toLowerCase().replace(/\s+/g, " ").replace(/[?.!]+$/, "").trim();
+  return await sha(JSON.stringify([ws, v.v, asOf, norm, history.slice(-2).map((h) => [h.role, String(h.text).slice(0, 400)])]));
+}
+async function cacheGet(key: string) {
+  const [r] = await sql`select response from gc.copilot_cache where key = ${key} and created_at > now() - make_interval(hours => coalesce((select (value#>>'{}')::int from gc.copilot_config where key = 'cache_ttl_hours'), 24))`;
+  return r?.response ?? null;
+}
+async function chatWithGuards(ws: string, d: string, msg: string, history: Row[], emit?: Emit) {
+  let key: string | null = null;
+  try { key = await cacheKey(ws, d, msg, history); const hit = await cacheGet(key); if (hit) { emit?.({ type: "status", text: "Answered from cache (same question, same data)" }); return { ...hit, cached: true }; } } catch { key = null; }
+  try {
+    const [u] = await sql`select gc.copilot_bump() n`;
+    const [c] = await sql`select coalesce((select (value#>>'{}')::int from gc.copilot_config where key = 'daily_cap'), 1500) cap`;
+    if (Number(u.n) > Number(c.cap)) throw new UserError("The copilot has reached today's usage cap (cost protection). Dashboard analytics still work; please try again tomorrow.");
+  } catch (e) { if (e instanceof UserError) throw e; }
+  const res = await chat({ ws, asOf: d }, msg, history, emit);
+  if (key && !(res as Row).proposals?.length && (res as Row).verification?.status !== "unverified" && (res as Row).answer) {
+    await sql`insert into gc.copilot_cache(key, ws, response) values (${key}, ${ws}, ${sql.json(res as Row)}) on conflict (key) do update set response = excluded.response, created_at = now()`.catch(() => {});
+  }
+  return res;
+}
+
+function sse(run: (emit: Emit) => Promise<unknown>) {
+  const enc = new TextEncoder();
+  const stream = new ReadableStream({
+    async start(ctrl) {
+      const send = (o: Row) => { try { ctrl.enqueue(enc.encode(`data: ${JSON.stringify(o)}\n\n`)); } catch { /* client gone */ } };
+      const ping = setInterval(() => { try { ctrl.enqueue(enc.encode(": ping\n\n")); } catch { /* ignore */ } }, 10000);
+      try { send({ type: "result", data: await run(send) }); }
+      catch (e) {
+        const msg = (e as Error)?.message ?? String(e);
+        send({ type: "error", error: e instanceof UserError ? msg : msg.startsWith("LLM unavailable") ? "The AI models are busy right now (free-tier limits). Dashboard data still works; please retry in a minute." : "Server error. Please retry.", detail: msg.slice(0, 300) });
+      } finally { clearInterval(ping); ctrl.close(); }
+    },
+  });
+  return new Response(stream, { headers: { ...CORS, "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } });
+}
 const s = (v: unknown, max = 300) => (v === undefined || v === null || v === "" ? null : String(v).slice(0, max));
 const n = (v: unknown) => (v === undefined || v === null || v === "" ? null : Number(v));
 
@@ -76,7 +121,7 @@ Deno.serve(async (req) => {
   try {
     if (req.method === "GET") {
       const [r] = await sql`select count(*)::int as interactions from gc.interactions`;
-      return json({ ok: true, service: "sponsoros-growth-center", interactions: r.interactions, llm_configured: !!Deno.env.get("GEMINI_API_KEY"), model: Deno.env.get("GEMINI_MODEL") || "gemini-flash-latest", time: new Date().toISOString() });
+      return json({ ok: true, service: "sponsoros-growth-center", interactions: r.interactions, llm_configured: !!Deno.env.get("GEMINI_API_KEY"), version: "v5", time: new Date().toISOString() });
     }
     if (req.method !== "POST") return json({ error: "Use POST" }, 405);
     const text = await req.text();
@@ -91,8 +136,17 @@ Deno.serve(async (req) => {
       const [r] = await readOnly((tx) => tx`select gc.bootstrap(${ws}, ${d}::date) b`);
       return json(num(r.b));
     }
+    if (action === "mutate" && ws.startsWith("ci-")) throw new UserError("This workspace is reserved for the automated daily check and is read-only.");
     if (action === "mutate") return json({ ok: true, result: num(await mutate(ws, String(body.op ?? ""), body.args ?? {})) });
     if (action === "forecast") return json(await forecastCash(ws, checkDate(body.as_of), Number(body.sims) || 5000, body.target_inr ? Number(body.target_inr) : undefined));
+    if (action === "plan") {
+      const a = body.levers ?? {}, lv: Levers = {};
+      for (const k of ["advance_pct_min", "max_terms_days", "onboarding_days_max"] as const) if (a[k] !== undefined && a[k] !== null && a[k] !== "") { const v = Number(a[k]); if (!(v >= 0 && v <= 100)) throw new UserError(`${k} must be between 0 and 100`); lv[k] = v; }
+      if (a.apply_to_signed === true) lv.apply_to_signed = true;
+      if (a.revive_stale === true) lv.revive_stale = true;
+      return json(await planLevers(ws, checkDate(body.as_of), lv, Number(body.sims) || 2000));
+    }
+    if (action === "forecast_backtest") return json(await forecastBacktest(ws, ["2025-03-01", "2025-03-15", "2025-03-31"]));
     if (action === "chat") {
       const d = checkDate(body.as_of);
       const msg = String(body.message ?? "").trim();
@@ -101,7 +155,8 @@ Deno.serve(async (req) => {
       rateLimit(ws, 20, 60000);
       rateLimit("global", 300, 60000);
       const history = Array.isArray(body.history) ? body.history.slice(-8).map((h: Row) => ({ role: h.role === "user" ? "user" : "assistant", text: String(h.text ?? "").slice(0, 2000), as_of: typeof h.as_of === "string" ? h.as_of : d })) : [];
-      return json(await chat({ ws, asOf: d }, msg, history));
+      if (body.stream) return sse((emit) => chatWithGuards(ws, d, msg, history, emit));
+      return json(await chatWithGuards(ws, d, msg, history));
     }
     return json({ error: `Unknown action ${action}` }, 400);
   } catch (e) {

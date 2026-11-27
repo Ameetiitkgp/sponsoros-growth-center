@@ -8,7 +8,7 @@ import { initChat, renderChat } from "./chat.js";
 const MIN = "2025-01-15", MAX = "2025-04-20", FEST = "2025-04-12";
 const TABS = [
   ["overview", "Overview"], ["campaigns", "Campaigns"], ["pipeline", "Pipeline"], ["deals", "Deals"],
-  ["cash", "Cash (sim)"], ["tasks", "Tasks"], ["rules", "Rules & assumptions"], ["activity", "Activity"], ["about", "How it works"],
+  ["cash", "Cash (sim)"], ["plan", "Cash levers"], ["tasks", "Tasks"], ["rules", "Rules & assumptions"], ["activity", "Activity"], ["about", "How it works"],
 ];
 
 export const state = {
@@ -17,6 +17,7 @@ export const state = {
   tab: (location.hash || "").replace("#", "") || "overview",
   data: null, loading: false, error: null, forecast: null, forecastBusy: false,
   dealFilter: { q: "", stage: "", campaign: "", owner: "" },
+  plan: { levers: { advance_pct_min: 50, max_terms_days: 15, onboarding_days_max: 5, apply_to_signed: true, revive_stale: false }, result: null, busy: false, bt: null, btBusy: false, key: "" },
 };
 if (!TABS.some(([k]) => k === state.tab)) state.tab = "overview";
 
@@ -49,7 +50,7 @@ export async function mutate(op, args, okMsg) {
   try {
     const r = await api.mutate(state.ws, op, args);
     toast(okMsg || "Saved", "ok");
-    state.forecast = null;
+    state.forecast = null; state.plan.result = null;
     await load();
     return r;
   } catch (e) {
@@ -70,7 +71,7 @@ export function toast(msg, kind = "ok") {
 function setDate(d, { reload = true } = {}) {
   if (!d || d < MIN) d = MIN;
   if (d > MAX) d = MAX;
-  state.asOf = d;
+  state.asOf = d; state.plan.result = null;
   localSet("asOf", d);
   $("#asof").value = d;
   $("#asof-range").value = daysBetween(MIN, d);
@@ -121,7 +122,7 @@ export function render() {
     $("#retry")?.addEventListener("click", load);
     return;
   }
-  const views = { overview, campaigns, pipeline, deals, cash, tasks, rules, activity, about };
+  const views = { overview, campaigns, pipeline, deals, cash, plan, tasks, rules, activity, about };
   main.innerHTML = views[state.tab](state.data);
   afterRender[state.tab]?.(state.data);
   renderChat();
@@ -168,6 +169,7 @@ function overview(d) {
     ${kpi(`Cash at risk ${sim()}`, `<span class="neg">${esc(lakh(k.sim_cash_at_risk))}</span>`, "", "Signed cash expected after fest opening")}
     ${kpi("Open pipeline", esc(lakh(k.open_value)), "", `${int(k.open_opportunities)} open · ${int(k.stale_open_opportunities)} idle > 14 days`)}
   </section>
+  ${movesPanel(d)}
   <section class="grid2">
     <div class="panel"><div class="panel-h"><h2>Partnerships vs goal</h2><span class="muted small">weekly, cumulative</span></div><div class="fig" id="ch-deals"></div>
       <div class="legend"><i style="background:var(--accent)"></i>Confirmed <i class="dash"></i>Goal in force</div></div>
@@ -212,6 +214,112 @@ afterRender.overview = (d) => {
     { name: "Collected", color: "var(--good)", values: w.map((r) => r.sim_cash_collected_before_fest) },
   ], markers: festIdx >= 0 ? [{ index: festIdx, label: "Fest" }] : [] });
 };
+
+
+// ---------------- This week's moves (deterministic: rules + ledger + pipeline, no AI) ----------------
+function weeklyMoves(d) {
+  const moves = [];
+  const due = addDays(state.asOf, 2) > MAX ? MAX : addDays(state.asOf, 2);
+  const ownerId = (name) => d.team.find((t) => t.owner_name === name)?.owner_id ?? d.team[0]?.owner_id;
+  const sum = (rows, k) => rows.reduce((a, r) => a + Number(r[k] || 0), 0);
+  const list = (rows, f, n = 3) => rows.slice(0, n).map(f).join(", ") + (rows.length > n ? ` and ${rows.length - n} more` : "");
+  const preFest = state.asOf < FEST;
+  const risk = d.cash.filter((r) => Number(r.at_risk_inr) > 0).sort((a, b) => b.at_risk_inr - a.at_risk_inr);
+  if (risk.length && preFest) moves.push({ impact: sum(risk, "at_risk_inr"), tag: "Collections", sim: true,
+    title: `Pull forward ${lakh(sum(risk, "at_risk_inr"))} of signed cash that lands after the fest`,
+    why: `${risk.length} signed deal(s) pay after 12 Apr on current terms: ${list(risk, (r) => `${r.brand_name} ${lakh(r.at_risk_inr)}`)}. Ask for an advance or invoice now; test it in Cash levers.`,
+    task: { title: `Ask ${list(risk, (r) => r.brand_name, 2)} for an advance or early payment`, owner_id: risk[0].owner_id, opportunity_id: risk[0].opportunity_id } });
+  const hasDeadline = d.pipeline.some((r) => r.days_left_to_sign !== undefined);
+  if (hasDeadline && preFest) {
+    const soon = d.pipeline.filter((r) => r.support_type === "cash" && r.days_left_to_sign !== null && r.days_left_to_sign >= 0 && r.days_left_to_sign <= 10).sort((a, b) => a.days_left_to_sign - b.days_left_to_sign);
+    if (soon.length) moves.push({ impact: sum(soon, "weighted_value"), tag: "Closing", sim: true,
+      title: `Close ${soon.length} deal(s) before their cash deadline`,
+      why: `Signed after these dates, the money arrives after the fest: ${list(soon, (r) => `${r.brand_name} by ${dateLabel(r.sign_by)} (${pct(r.p_confirm)} likely, ${lakh(r.proposed_value_inr)})`)}.`,
+      task: { title: `Close ${soon[0].brand_name} by ${dateLabel(soon[0].sign_by)} (cash deadline)`, owner_id: ownerId(soon[0].owner_name), opportunity_id: soon[0].opportunity_id } });
+    const late = d.pipeline.filter((r) => r.support_type === "cash" && r.days_left_to_sign !== null && r.days_left_to_sign < 0);
+    if (late.length) moves.push({ impact: 0, tag: "Focus", sim: true, info: true,
+      title: `${lakh(sum(late, "proposed_value_inr"))} of open pipeline can no longer pay before the fest`,
+      why: `${list(late, (r) => r.brand_name)} would pay after 12 Apr even if signed today. Keep them for post-fest revenue, but don't spend pre-fest hours there.` });
+  }
+  const stops = d.campaigns.filter((c) => c.status === "active" && c.channel_group !== "planned" && overallStatus(c.campaign_id, d.rules) === "stop");
+  if (stops.length && preFest) {
+    const hrs = Math.round(sum(stops, "team_hours_sim"));
+    const r1 = d.rules.filter((r) => r.status === "stop" && stops.some((c) => c.campaign_id === r.campaign_id));
+    moves.push({ impact: 0, tag: "Reallocate", hours: hrs,
+      title: `Stop ${list(stops, (c) => c.campaign_name, 2)} and move the hours to warm intros`,
+      why: `Stop rules fired (${list(r1, (r) => `${r.campaign_name} ${r.rule_id} ${r.rule_id === "R4" ? lakh(r.value) : Number(r.value).toFixed(2)}`, 3)}). ${int(stops.reduce((a, c) => a + Number(c.confirmed_deals || 0), 0))} confirmed deals from ${int(hrs)} simulated hours so far.`,
+      task: { title: `Pause ${stops[0].campaign_name}; shift its hours to Warm Partner Introductions`, owner_id: stops[0].owner_id, campaign_id: stops[0].campaign_id } });
+  }
+  const stale = d.pipeline.filter((r) => r.stale && r.support_type === "cash" && (r.days_left_to_sign === undefined || r.days_left_to_sign === null || r.days_left_to_sign >= 0));
+  if (stale.length && preFest) moves.push({ impact: sum(stale, "weighted_value"), tag: "Pipeline",
+    title: `Re-engage ${stale.length} idle deal(s) worth ${lakh(sum(stale, "proposed_value_inr"))}`,
+    why: `No stage change in more than 14 days: ${list(stale, (r) => `${r.brand_name} (${int(r.days_in_stage)} d)`)}. Idle deals convert less often.`,
+    task: { title: `Re-engage idle deals: ${list(stale, (r) => r.brand_name, 2)}`, owner_id: ownerId(stale[0].owner_name), opportunity_id: stale[0].opportunity_id } });
+  if (!preFest) {
+    const unpaid = d.cash.filter((r) => Number(r.unpaid_inr) > 0);
+    if (unpaid.length) moves.push({ impact: sum(unpaid, "unpaid_inr"), tag: "Collections", sim: true, title: `Collect the remaining ${lakh(sum(unpaid, "unpaid_inr"))} (fest has opened)`,
+      why: `Pre-fest cash is now final. ${unpaid.length} deal(s) still owe money: ${list(unpaid, (r) => `${r.brand_name} ${lakh(r.unpaid_inr)}`)}.`,
+      task: { title: `Chase post-fest payments: ${list(unpaid, (r) => r.brand_name, 2)}`, owner_id: unpaid[0].owner_id, opportunity_id: unpaid[0].opportunity_id } });
+  }
+  return moves.sort((a, b) => (b.info ? -1 : 0) - (a.info ? -1 : 0) || b.impact - a.impact).slice(0, 4).map((m) => ({ ...m, due }));
+}
+
+function movesPanel(d) {
+  const moves = weeklyMoves(d);
+  state.moves = moves;
+  if (!moves.length) return "";
+  return `<section class="panel moves">
+    <div class="panel-h"><h2>This week's moves</h2><span class="muted small">ranked by ₹ at stake for cash before the fest · computed from rules, ledger and pipeline (no AI)</span></div>
+    <ol class="move-list">${moves.map((m, i) => `<li>
+      <div class="move-main"><span class="tag">${esc(m.tag)}</span> <b>${esc(m.title)}</b>${m.sim ? " " + sim() : ""}<div class="small muted">${esc(m.why)}</div></div>
+      <div class="move-side">${m.impact ? `<div class="move-v">${esc(lakh(m.impact))}</div><div class="small muted">${m.tag === "Collections" ? "at stake" : "expected"}</div>` : m.hours ? `<div class="move-v">${int(m.hours)} h</div><div class="small muted">to redeploy</div>` : ""}
+        ${m.task ? `<button class="btn sm" data-move-task="${i}">+ Task</button>` : ""}</div></li>`).join("")}</ol>
+  </section>`;
+}
+
+// ---------------- Cash levers planner ----------------
+function plan(d) {
+  const P = state.plan, L = P.levers, r = P.result, k = d.kpis;
+  const opt = (vals, cur, fmt) => vals.map((v) => `<option value="${v}" ${String(cur ?? "") === String(v) ? "selected" : ""}>${esc(fmt(v))}</option>`).join("");
+  const bt = P.bt;
+  return `
+  <div class="note-sim">${sim()} Policy what-ifs on the simulated payment model, from data visible on ${esc(dateLabel(state.asOf))}. Each lever changes when signed money arrives, or how likely a deal is to sign. The base target is an ${assumption()} placeholder (${esc(lakh(k.cash_target_base))}).</div>
+  <section class="grid2">
+    <div class="panel">
+      <div class="panel-h"><h2>Levers</h2></div>
+      <form id="lever-form" class="form levers">
+        <label>Require an advance on signing<select name="advance_pct_min">${opt(["", 25, 50, 75, 100], L.advance_pct_min, (v) => (v === "" ? "No requirement" : `At least ${v}%`))}</select>
+          <span class="small muted">Money arrives at onboarding instead of after terms. Assumed to cost some win rate (sponsors push back).</span></label>
+        <label>Cap payment terms<select name="max_terms_days">${opt(["", 0, 7, 15, 30], L.max_terms_days, (v) => (v === "" ? "No cap" : `${v} days`))}</select></label>
+        <label>Collect vendor documents at signing<select name="onboarding_days_max">${opt(["", 2, 3, 5, 7], L.onboarding_days_max, (v) => (v === "" ? "No (3-17 days onboarding)" : `Onboarding within ${v} days`))}</select>
+          <span class="small muted">GST, PAN and PO set up before the contract, so invoicing is not stuck in procurement.</span></label>
+        <label class="check"><input type="checkbox" name="apply_to_signed" ${L.apply_to_signed ? "checked" : ""}> Renegotiate already-signed unpaid deals too</label>
+        <label class="check"><input type="checkbox" name="revive_stale" ${L.revive_stale ? "checked" : ""}> Re-engage deals idle for more than 14 days</label>
+        <button class="btn primary" type="submit" ${P.busy ? "disabled" : ""}>${P.busy ? "Simulating…" : "Simulate 2,000 seasons"}</button>
+      </form>
+    </div>
+    <div class="panel">
+      <div class="panel-h"><h2>Cash before fest</h2><span class="muted small">P50 of simulated outcomes</span></div>
+      ${r ? `
+      <div class="lever-hero">
+        <div><span class="muted small">Today's policy</span><b>${esc(lakh(r.current.p50_inr))}</b><span class="small muted">P10 ${esc(lakh(r.current.p10_inr))} · P90 ${esc(lakh(r.current.p90_inr))}</span></div>
+        <div class="arrow">→</div>
+        <div><span class="muted small">With levers</span><b class="${r.delta_p50_inr >= 0 ? "pos" : "neg"}">${esc(lakh(r.with_levers.p50_inr))}</b><span class="small muted">P10 ${esc(lakh(r.with_levers.p10_inr))} · P90 ${esc(lakh(r.with_levers.p90_inr))}</span></div>
+      </div>
+      <p class="big ${r.delta_p50_inr >= 0 ? "pos" : "neg"}">${r.delta_p50_inr >= 0 ? "+" : ""}${esc(lakh(r.delta_p50_inr))} <span class="muted small">P50 change · P(hit base) ${esc(pct(r.current.p_hit_base))} → ${esc(pct(r.with_levers.p_hit_base))} · expected new deals ${esc(r.current.expected_new_deals)} → ${esc(r.with_levers.expected_new_deals)}</span></p>
+      <h3 class="small">Each lever alone</h3>
+      ${barRows(r.lever_effects.map((e) => ({ label: e.label, value: e.delta_p50_inr })), { format: (v) => `${v >= 0 ? "+" : ""}${lakh(v)}`, max: Math.max(1, ...r.lever_effects.map((e) => Math.abs(e.delta_p50_inr))), colorFor: (x) => (x.value >= 0 ? "var(--good)" : "var(--bad)") })}
+      <p class="small muted">${esc(r.note)} ${esc(r.assumptions.join(" "))}</p>` : `<p class="muted">Pick levers and run the simulation. Suggested first test: 50% advance, 15-day terms, documents at signing.</p>`}
+    </div>
+  </section>
+  <section class="panel">
+    <div class="panel-h"><h2>How good is the forecast?</h2><button class="btn" id="run-bt" ${P.btBusy ? "disabled" : ""}>${P.btBusy ? "Backtesting…" : bt ? "Re-run" : "Backtest the forecast"}</button></div>
+    ${bt ? `<p class="small">Forecasts made with only the data visible on each date, versus the cash actually collected before the fest in the simulated ledger (${esc(lakh(bt.actual_cash_before_fest_inr))}, read on 20 Apr).</p>
+      <div class="scroll"><table class="tbl"><thead><tr><th>Forecast made on</th><th class="num">P10</th><th class="num">P50</th><th class="num">P90</th><th class="num">Actual</th><th class="num">P50 error</th><th>Actual inside P10-P90?</th><th class="num">Old pooled model P50 (error)</th></tr></thead>
+      <tbody>${bt.rows.map((x) => `<tr><td>${esc(dateLabel(x.forecast_date))}</td><td class="num">${esc(lakh(x.p10_inr))}</td><td class="num"><b>${esc(lakh(x.p50_inr))}</b></td><td class="num">${esc(lakh(x.p90_inr))}</td><td class="num">${esc(lakh(x.actual_inr))}</td><td class="num">${esc(x.error_pct)}%</td><td>${x.actual_within_p10_p90 ? badge("yes", "good") : badge("no", "bad")}</td><td class="num">${esc(lakh(x.pooled_model_p50_inr))} (${esc(x.pooled_model_error_pct)}%)</td></tr>`).join("")}</tbody></table></div>
+      <p class="small muted">${esc(bt.note)}</p>` : `<p class="muted small">The first version of the model gave every open deal the same 81% win probability. On 15 Mar, 25 of 30 open deals were cold, and cold had won 1 of 5. The current model uses a win rate per channel. This test shows how much that matters.</p>`}
+  </section>`;
+}
 
 function kpi(label, value, extra, note) {
   return `<div class="kpi"><div class="kpi-l">${label}</div><div class="kpi-v">${value}</div>${extra}<div class="kpi-n">${esc(note)}</div></div>`;
@@ -273,18 +381,19 @@ function pipeline(d) {
       ${barRows(byStage.map((b) => ({ label: `${b.label} (${b.n})`, value: b.value })), { format: lakh })}</div>
     <div class="panel"><div class="panel-h"><h2>Idle deals</h2><span class="muted small">more than 14 days in the same stage</span></div>
       <p class="big">${int(stale.length)} <span class="muted">deals · ${esc(lakh(stale.reduce((a, r) => a + Number(r.proposed_value_inr || 0), 0)))}</span></p>
-      <p class="muted small">"Pays before fest?" assumes the deal is signed now, then median days to confirm, onboarding and terms from the ${sim()} model. Deals that cannot pay in time are still worth closing, but not for the pre-fest cash goal.</p></div>
+      <p class="muted small">P(confirm) is the win rate of the deal's channel group (cold / warm / inbound) on deals resolved so far, with a Beta(1,1) prior, x0.6 if idle. "Cash deadline" is the last day to sign for the first payment to land before the fest. "Pays before fest?" assumes the deal is signed now, then median days to confirm, onboarding and terms from the ${sim()} model. Deals that cannot pay in time are still worth closing, but not for the pre-fest cash goal.</p></div>
   </section>
   <div class="panel">
     <div class="panel-h"><h2>Open pipeline</h2><button class="btn" id="add-opp">+ Add opportunity</button></div>
     <div class="scroll"><table class="tbl">
-      <thead><tr><th>Brand</th><th>Campaign</th><th>Owner</th><th>Stage</th><th class="num">Value</th><th class="num">Days in stage</th><th class="num">P(confirm)</th><th class="num">Weighted</th><th>Pays before fest?</th><th></th></tr></thead>
+      <thead><tr><th>Brand</th><th>Campaign</th><th>Owner</th><th>Stage</th><th class="num">Value</th><th class="num">Days in stage</th><th class="num">P(confirm)</th><th class="num">Weighted</th><th>Pays before fest?</th><th>Cash deadline</th><th></th></tr></thead>
       <tbody>${rows.length ? rows.map((r) => `<tr class="${r.stale ? "stale" : ""}">
         <td><b>${esc(r.brand_name)}</b><div class="muted small">${esc(r.opportunity_id)} · ${esc(r.support_type)}</div></td><td>${esc(r.campaign_name)}</td><td>${esc(r.owner_name)}</td>
         <td>${badge(stageLabel(r.stage))}</td><td class="num">${esc(inr(r.proposed_value_inr))}</td><td class="num">${int(r.days_in_stage)}</td>
         <td class="num">${esc(pct(r.p_confirm))}</td><td class="num">${esc(inr(r.weighted_value))}</td>
         <td>${r.support_type !== "cash" ? badge("in-kind: ₹0", "neutral") : r.cash_before_fest_feasible ? badge(`yes · ${dateLabel(r.expected_cash_date)}`, "good") : badge(`no · ${dateLabel(r.expected_cash_date)}`, "bad")}</td>
-        <td><button class="btn sm ghost" data-edit-deal="${esc(r.opportunity_id)}">Update</button></td></tr>`).join("") : `<tr><td colspan="10" class="muted center">No open opportunities as of this date.</td></tr>`}</tbody>
+        <td>${r.sign_by ? (r.days_left_to_sign < 0 ? `<span class="muted small">passed ${esc(dateLabel(r.sign_by))}</span>` : `${esc(dateLabel(r.sign_by))} <span class="small ${r.days_left_to_sign <= 7 ? "neg" : "muted"}">(${int(r.days_left_to_sign)} d left)</span>`) : "–"}</td>
+        <td><button class="btn sm ghost" data-edit-deal="${esc(r.opportunity_id)}">Update</button></td></tr>`).join("") : `<tr><td colspan="11" class="muted center">No open opportunities as of this date.</td></tr>`}</tbody>
     </table></div>
   </div>`;
 }
@@ -481,7 +590,8 @@ function about() {
     <p><b>Time travel.</b> Pick any date from 15 Jan to 20 Apr 2025. Every number is a snapshot at the end of that day (IST): the latest version of each record, with nothing from later dates leaking in. Import-retry duplicates are removed.</p>
     <p><b>Your workspace.</b> The original dataset is read-only. Your edits (deals, campaigns, terms, rules, settings, tasks) live in a private workspace for this browser (<code>${esc(state.ws)}</code>). Use <i>Copy link</i> to continue elsewhere and <i>Reset</i> to start over.</p>
     <p><b>Provenance.</b> ${badge("DATASET", "good")} computed from the workbook. ${sim()} payment timing and team hours (the workbook has no receipts or spend). ${assumption()} editable planning thresholds and targets.</p>
-    <p><b>Copilot.</b> An orchestrator routes each question to up to three agents: the <b>Growth Analyst</b> (funnel, comparisons, what changed), the <b>Collections Agent</b> (cash ledger, at-risk deals, Monte Carlo forecast) and the <b>Execution Agent</b> (rules, what-ifs, backtests, proposed tasks). Agents can only use tools that run SQL against your workspace; a number checker verifies every number in the answer against tool output, and changes are only applied after you approve them.</p>
+    <p><b>Copilot.</b> A router picks which specialists a question needs: the <b>Growth Analyst</b> (funnel, comparisons, what changed), the <b>Collections Agent</b> (cash ledger, at-risk deals, forecast, cash levers) and the <b>Execution Agent</b> (rules, what-ifs, backtests, proposed tasks). They work in one shared loop with the union of their tools, so findings are never duplicated. Tools run SQL against your workspace; a number checker verifies every number in the answer against tool output; changes apply only after you approve them. Progress streams live, repeated questions on unchanged data are answered from a cache, and the system fails over across several models if one is busy.</p>
+    <p><b>This week's moves</b> and <b>Cash levers</b> need no AI: they are computed directly from the rules, the payment ledger and the pipeline, so they are instant and always available.</p>
     <p class="muted small">Built for the RISA Labs Growth APM assignment by Ameet Kumar Badhei. Data: fictional CampusFest 2025 sponsor dataset.</p>
   </div>`;
 }
@@ -540,6 +650,15 @@ function bindEvents() {
       try { state.forecast = await api.forecast(state.ws, state.asOf); } catch (err) { toast(err.message, "err"); }
       state.forecastBusy = false; render(); return;
     }
+    if (t.dataset.moveTask !== undefined) {
+      const m = state.moves?.[Number(t.dataset.moveTask)]; if (!m) return;
+      return mutate("task_upsert", { fields: { title: m.task.title.slice(0, 200), owner_id: m.task.owner_id, due_on: m.due, priority: "high", status: "todo", description: m.why.slice(0, 500), campaign_id: m.task.campaign_id ?? null, opportunity_id: m.task.opportunity_id ?? null } }, "Task created (see Tasks; undo in Activity)");
+    }
+    if (t.id === "run-bt") {
+      state.plan.btBusy = true; render();
+      try { state.plan.bt = await api.forecastBacktest(state.ws); } catch (err) { toast(err.message, "err"); }
+      state.plan.btBusy = false; render(); return;
+    }
     if (t.id === "add-task") return modal("New task", taskForm(null), (v) => mutate("task_upsert", { fields: { ...v, campaign_id: v.campaign_id || null, opportunity_id: v.opportunity_id || null } }, "Task created"));
     if (t.dataset.taskEdit) {
       const task = d.tasks.find((x) => x.task_id === t.dataset.taskEdit);
@@ -563,6 +682,16 @@ function bindEvents() {
         (v) => { let val; try { val = isObj ? JSON.parse(v.value) : typeof s.value === "number" ? Number(v.value) : v.value; } catch { throw new Error("Value must be valid JSON"); } return mutate("set_setting", { key: s.key, value: val }, "Setting updated"); });
     }
     if (t.dataset.undo) return mutate("undo", { audit_id: Number(t.dataset.undo) }, "Change undone");
+  });
+  $("#main").addEventListener("submit", async (e) => {
+    if (e.target.id !== "lever-form") return;
+    e.preventDefault();
+    const f = new FormData(e.target), L = {};
+    for (const k of ["advance_pct_min", "max_terms_days", "onboarding_days_max"]) { const v = f.get(k); L[k] = v === "" || v === null ? undefined : Number(v); }
+    L.apply_to_signed = f.get("apply_to_signed") === "on"; L.revive_stale = f.get("revive_stale") === "on";
+    state.plan.levers = L; state.plan.busy = true; render();
+    try { state.plan.result = await api.plan(state.ws, state.asOf, L); } catch (err) { toast(err.message, "err"); }
+    state.plan.busy = false; render();
   });
   $("#main").addEventListener("input", (e) => {
     const map = { "f-q": "q", "f-stage": "stage", "f-campaign": "campaign", "f-owner": "owner" };

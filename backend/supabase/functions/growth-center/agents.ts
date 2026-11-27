@@ -2,7 +2,7 @@
 //   Growth Analyst   -> measures and diagnoses the funnel
 //   Collections Agent -> cash timing, at-risk invoices, Monte Carlo forecast (SIMULATED ledger)
 //   Execution Agent  -> scale/change/stop rules, what-ifs, backtests, proposes tasks and changes (human approves)
-// Every agent works only through tools; a number checker verifies the final answer against tool output.
+// The router picks the specialists; they share one tool loop. A number checker verifies the final answer against tool output.
 import { AGENT_TOOLS, Ctx, DECLS, runTool } from "./tools.ts";
 import { readOnly, UserError } from "./db.ts";
 import { collectAllowed, verify } from "./verify.ts";
@@ -24,33 +24,47 @@ async function cfg(): Promise<Row> {
   return v;
 }
 
-async function gemini(body: Row, kind: "agent" | "router"): Promise<{ data: Row; model: string }> {
+// Per-model cooldown (per warm instance): a model that just returned 429/503 is tried last for a while,
+// so a burst of reviewers spreads across models with separate free-tier quotas instead of all failing.
+const cooldown = new Map<string, number>();
+export type Emit = (e: Row) => void;
+
+async function gemini(body: Row, kind: "agent" | "router", emit?: Emit): Promise<{ data: Row; model: string }> {
   const c = await cfg();
   const gen = { ...(body.generationConfig ?? {}), ...((kind === "router" ? c.router_generation : c.agent_generation) ?? {}) };
-  const timeout = Number(c.request_timeout_ms) || 40000;
+  const timeout = Number(c.request_timeout_ms) || 25000;
+  const deadline = Date.now() + (Number(c.total_llm_budget_ms) || 60000);
   let lastErr = "";
-  for (const model of c.models as string[]) {
-    let useGen: Row = gen;
-    for (let tryNo = 0; tryNo < 2; tryNo++) {
-      const t0 = Date.now();
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-        method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": KEY() },
-        body: JSON.stringify({ ...body, generationConfig: useGen }), signal: AbortSignal.timeout(timeout),
-      }).catch((e) => ({ ok: false, status: 0, text: async () => String(e) }) as unknown as Response);
-      if (res.ok) {
-        const data = await res.json();
-        console.log(JSON.stringify({ llm: kind, model, ms: Date.now() - t0, tokens: data.usageMetadata?.totalTokenCount }));
-        return { data, model };
+  for (let pass = 0; pass < 2; pass++) {
+    const now = Date.now();
+    const models = [...(c.models as string[])].sort((a, b) => Number((cooldown.get(a) ?? 0) > now) - Number((cooldown.get(b) ?? 0) > now));
+    for (const model of models) {
+      if (Date.now() > deadline) break;
+      let useGen: Row = gen;
+      for (let tryNo = 0; tryNo < 2; tryNo++) {
+        const t0 = Date.now();
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+          method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": KEY() },
+          body: JSON.stringify({ ...body, generationConfig: useGen }), signal: AbortSignal.timeout(Math.min(timeout, Math.max(3000, deadline - Date.now()))),
+        }).catch((e) => ({ ok: false, status: 0, text: async () => String(e) }) as unknown as Response);
+        if (res.ok) {
+          const data = await res.json();
+          console.log(JSON.stringify({ llm: kind, model, ms: Date.now() - t0, tokens: data.usageMetadata?.totalTokenCount }));
+          return { data, model };
+        }
+        const txt = (await res.text()).slice(0, 600);
+        lastErr = `${model} HTTP ${res.status}: ${txt}`;
+        console.log(JSON.stringify({ llm: kind, model, ms: Date.now() - t0, error: lastErr.slice(0, 300) }));
+        if (res.status === 400 && useGen.thinkingConfig) { const { thinkingConfig: _t, ...rest } = useGen; useGen = rest; continue; } // model without thinking controls
+        if (res.status === 429 || res.status === 503 || res.status === 0) cooldown.set(model, Date.now() + (res.status === 429 ? 45000 : 20000));
+        if (res.status === 404) cooldown.set(model, Date.now() + 3600000); // retired model
+        break; // fail over to the next model immediately
       }
-      const txt = (await res.text()).slice(0, 400);
-      lastErr = `${model} HTTP ${res.status}: ${txt}`;
-      console.log(JSON.stringify({ llm: kind, model, ms: Date.now() - t0, error: lastErr.slice(0, 200) }));
-      if (res.status === 400 && useGen.thinkingConfig) { const { thinkingConfig: _t, ...rest } = useGen; useGen = rest; continue; } // model without thinking controls
-      if (res.status === 429 && tryNo === 0) { await new Promise((r) => setTimeout(r, 2000)); continue; } // brief rate-limit backoff
-      break; // overloaded/unavailable/other: fail over to the next model immediately
+      emit?.({ type: "status", text: "Model busy, switching to a backup model…" });
     }
+    if (pass === 0 && Date.now() + 5000 < deadline) { emit?.({ type: "status", text: "All models busy, retrying in a few seconds…" }); await new Promise((r) => setTimeout(r, 3500)); }
   }
-  throw new Error(`LLM unavailable (${lastErr})`);
+  throw new Error(`LLM unavailable (${lastErr.slice(0, 300)})`);
 }
 
 const CORE = (asOf: string) => `You are part of the SponsorOS Growth Copilot for the CampusFest 2025 sponsorship team (fictional event, Bengaluru plan).
@@ -73,8 +87,8 @@ NON-NEGOTIABLE RULES
 
 const ROLE: Record<string, string> = {
   analyst: `ROLE: Growth Analyst. Measure and diagnose the sponsorship funnel: targets vs actuals, conversion by campaign/channel/owner/industry, rankings, trends, bottlenecks, what changed between dates. Always give n for rates. Prefer one decisive insight over many numbers.`,
-  collections: `ROLE: Collections Agent. Own cash before fest: simulated ledger (paid, unpaid, at risk), which signed deals may pay after the fest and why (advance %, terms, onboarding), which open deals can still pay in time (signing deadline), and the Monte Carlo forecast vs base/stretch targets. Always label SIMULATED.`,
-  execution: `ROLE: Execution Agent. Turn evidence into decisions: evaluate the Slide 3 rules (scale/change/stop), run what-ifs (simulate_reallocation), backtest signals without leakage, and PROPOSE concrete tasks or changes with an owner (use the campaign owner when unsure), a due date (2-7 days after the dashboard date) and a rationale citing evidence. When the user asks to create/assign tasks, call propose_task once per task. Prior agents' findings may be provided: build on them, do not repeat them.`,
+  collections: `ROLE: Collections Agent. Own cash before fest: simulated ledger (paid, unpaid, at risk), which signed deals may pay after the fest and why (advance %, terms, onboarding), which open deals can still pay in time (signing deadline), and the Monte Carlo forecast vs base/stretch targets, policy what-ifs with plan_cash_levers, and forecast accuracy with forecast_backtest. Always label SIMULATED.`,
+  execution: `ROLE: Execution Agent. Turn evidence into decisions: evaluate the Slide 3 rules (scale/change/stop), run what-ifs (simulate_reallocation), backtest signals without leakage, and PROPOSE concrete tasks or changes with an owner (use the campaign owner when unsure), a due date (2-7 days after the dashboard date) and a rationale citing evidence. When the user asks to create/assign tasks, call propose_task once per task. For cash what-ifs (advances, terms, vendor documents) use plan_cash_levers.`,
 };
 
 const ROUTER_SCHEMA = {
@@ -87,7 +101,24 @@ const ROUTER_SCHEMA = {
   required: ["agents", "out_of_scope", "reason"],
 };
 
-async function route(message: string, history: Row[], asOf: string) {
+// Keyword fast path: clear questions skip the LLM router (one less model call, ~1 s faster, less quota).
+function quickRoute(message: string, history: Row[]): string[] | null {
+  const m = message.toLowerCase();
+  const words = m.trim().split(/\s+/).length;
+  if (history.length && words <= 8) return null; // likely a follow-up: let the router read the history
+  const exec = /\b(should|recommend|what do we do|stop|pause|scale|double down|tasks?|assign|create|propose|what if|what-if|realloc\w*|move \d+|shift|prioriti\w*|next steps?|actions?|plan|levers?)\b/.test(m);
+  const cash = /\b(cash|pay\w*|paid|invoices?|collect\w*|receiv\w*|advances?|terms|at risk|forecast\w*|bank|money|onboarding|deadlines?|lakh|rs|inr)\b/.test(m);
+  const ana = /\b(how many|how much|count|total|rates?|conversion|top|rank\w*|compare|vs|versus|trend|changed?|why|funnel|qualified|deals?|partnerships?|campaigns?|owners?|brands?|channels?|on track|average|duplicates?|sponsors?|pipeline|meetings?|replies|outreach)\b/.test(m);
+  const out: string[] = [];
+  if (ana && !(cash && !/\b(why|compare|vs|versus|top|rank\w*)\b/.test(m) && !/\b(deals?|campaigns?|owners?)\b/.test(m))) out.push("analyst");
+  if (cash) out.push("collections");
+  if (exec) out.push("execution");
+  return out.length ? out : null;
+}
+
+async function route(message: string, history: Row[], asOf: string, emit?: Emit) {
+  const q = quickRoute(message, history);
+  if (q) return { agents: q, out_of_scope: false, reason: "keyword route" };
   const hist = history.slice(-4).map((h) => `${h.role}: ${String(h.text).slice(0, 300)}`).join("\n");
   const prompt = `Route this question for a sponsorship analytics copilot (dashboard date ${asOf}).
 Agents: analyst (metrics, funnel, comparisons, rankings, trends, diagnosis, definitions, data-quality/trick questions, unanswerable-data checks),
@@ -96,7 +127,7 @@ execution (what should we do, recommendations, scale/stop, rules, thresholds, wh
 Use several agents in order when the question needs it (e.g. "why are we behind and what should we do" -> analyst, execution). Max 3.
 out_of_scope=true only if clearly unrelated to the sponsorship campaign (e.g. weather, jokes, coding help). Short follow-ups such as "and LinkedIn?", "what about Riya?", "why?" refer to the history and are NEVER out of scope.${(await cfg()).router_extra ? "\n" + (await cfg()).router_extra : ""}
 History:\n${hist || "(none)"}\nQuestion: ${message}`;
-  const { data } = await gemini({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", responseSchema: ROUTER_SCHEMA } }, "router");
+  const { data } = await gemini({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", responseSchema: ROUTER_SCHEMA } }, "router", emit);
   try {
     const txt = data.candidates?.[0]?.content?.parts?.map((p: Row) => p.text ?? "").join("") ?? "{}";
     const r = JSON.parse(txt);
@@ -108,16 +139,30 @@ History:\n${hist || "(none)"}\nQuestion: ${message}`;
   } catch { return { agents: ["analyst"], out_of_scope: false, reason: "router fallback" }; }
 }
 
-interface AgentRun { agent: string; final: Row | null; trace: Row[]; results: unknown[]; model: string; contents?: Row[] }
+interface Run { final: Row | null; trace: Row[]; results: unknown[]; model: string; contents: Row[] }
 
-async function runAgent(agent: string, message: string, history: Row[], ctx: Ctx, prior: Row[], proposals: Row[], repair?: string, carry?: Row[]): Promise<AgentRun> {
-  const tools = AGENT_TOOLS[agent].map((n) => DECLS[n]);
+const TOOL_LABEL: Record<string, string> = {
+  get_kpis: "reading headline KPIs", query_metric: "computing a metric", compare_dates: "comparing dates", conversion_rate: "computing conversion rates",
+  list_records: "pulling records", what_changed: "diffing two dates", stage_outcomes: "checking stage odds", get_assumptions: "reading assumptions",
+  cash_ledger: "reading the payment ledger", pipeline_feasibility: "checking which deals can still pay in time", forecast_cash: "running the Monte Carlo forecast",
+  plan_cash_levers: "simulating cash levers", forecast_backtest: "backtesting the forecast", evaluate_rules: "evaluating scale/stop rules",
+  simulate_reallocation: "simulating an hours shift", backtest: "backtesting rule signals", list_tasks: "reading tasks", list_entities: "looking up names",
+  propose_task: "drafting a task for approval", propose_deal_update: "drafting a deal change", propose_campaign_update: "drafting a campaign change", propose_rule_update: "drafting a rule change",
+};
+
+/**
+ * The router picks which specialists a question needs; they then work in ONE shared reasoning loop
+ * with the union of their tools. This keeps the specialist split (tool access, role instructions,
+ * attribution) while avoiding duplicated findings and halving model calls versus running them in series.
+ */
+async function runTeam(agents: string[], message: string, history: Row[], ctx: Ctx, proposals: Row[], emit?: Emit, repair?: string, carry?: Row[]): Promise<Run> {
+  const names = [...new Set(agents.flatMap((a) => AGENT_TOOLS[a]))];
+  const tools = names.map((n) => DECLS[n]);
+  const owner = (tool: string) => agents.find((a) => AGENT_TOOLS[a].includes(tool)) ?? agents[0];
   const contents: Row[] = carry ?? [];
   if (!carry) {
     for (const h of history.slice(-6)) contents.push({ role: h.role === "user" ? "user" : "model", parts: [{ text: `${h.role === "user" ? `[dashboard date ${h.as_of ?? ctx.asOf}] ` : ""}${String(h.text).slice(0, 1500)}` }] });
-    let text = `[dashboard date ${ctx.asOf}] ${message}`;
-    if (prior.length) text += `\n\nFindings from other agents (already verified; build on them):\n${prior.map((p) => `- ${p.agent}: ${p.answer}`).join("\n")}`;
-    contents.push({ role: "user", parts: [{ text }] });
+    contents.push({ role: "user", parts: [{ text: `[dashboard date ${ctx.asOf}] ${message}` }] });
   }
   if (repair) {
     const lastModel = contents[contents.length - 1];
@@ -130,14 +175,15 @@ async function runAgent(agent: string, message: string, history: Row[], ctx: Ctx
   let model = "";
   const c = await cfg();
   const maxSteps = Math.max(3, Math.min(10, Number(c.max_steps) || 6));
-  const system = `${CORE(ctx.asOf)}${c.extra_core_rules ? "\n" + c.extra_core_rules : ""}\n\n${ROLE[agent]}`;
+  const team = agents.map((a) => AGENT_LABEL[a]).join(" + ");
+  const system = `${CORE(ctx.asOf)}${c.extra_core_rules ? "\n" + c.extra_core_rules : ""}\n\nYOU ARE WORKING AS: ${team}. Cover every role below, but write ONE combined answer (no per-role sections, no repetition).\n${agents.map((a) => ROLE[a]).join("\n")}`;
   for (let step = 0; step < maxSteps; step++) {
     const force = step >= maxSteps - 1;
     const { data, model: m } = await gemini({
       systemInstruction: { parts: [{ text: system }] },
       contents, tools: [{ functionDeclarations: tools }],
       toolConfig: { functionCallingConfig: { mode: force ? "ANY" : "AUTO", ...(force ? { allowedFunctionNames: ["final_answer"] } : {}) } },
-    }, "agent");
+    }, "agent", emit);
     model = m;
     const cand = data.candidates?.[0];
     const parts: Row[] = cand?.content?.parts ?? [];
@@ -146,80 +192,70 @@ async function runAgent(agent: string, message: string, history: Row[], ctx: Ctx
     const calls = parts.filter((p) => p.functionCall).map((p) => p.functionCall);
     if (!calls.length) {
       const text = parts.map((p) => p.text ?? "").join("").trim();
-      return { agent, final: { answer: text || "No answer produced.", evidence: [], assumptions: [], gaps: [] }, trace, results, model, contents };
+      return { final: { answer: text || "No answer produced.", evidence: [], assumptions: [], gaps: [] }, trace, results, model, contents };
     }
-    const final = calls.find((c) => c.name === "final_answer");
-    if (final) return { agent, final: final.args ?? {}, trace, results, model, contents };
-    const responses: Row[] = [];
-    for (const c of calls) {
+    const final = calls.find((x) => x.name === "final_answer");
+    if (final) return { final: final.args ?? {}, trace, results, model, contents };
+    const responses: Row[] = await Promise.all(calls.map(async (call) => {
+      const agent = owner(call.name);
+      emit?.({ type: "tool", agent: AGENT_LABEL[agent], tool: call.name, text: TOOL_LABEL[call.name] ?? call.name });
       const t0 = Date.now();
       let result: unknown;
-      try { result = await runTool(c.name, c.args ?? {}, ctx, proposals); trace.push({ agent, tool: c.name, args: c.args ?? {}, ms: Date.now() - t0, ok: true }); results.push(result); }
+      try { result = await runTool(call.name, call.args ?? {}, ctx, proposals); trace.push({ agent, tool: call.name, args: call.args ?? {}, ms: Date.now() - t0, ok: true }); results.push(result); }
       catch (e) {
         const msg = e instanceof UserError ? e.message : `Tool failed: ${(e as Error).message}`;
         result = { error: msg };
-        trace.push({ agent, tool: c.name, args: c.args ?? {}, ms: Date.now() - t0, ok: false, error: msg });
+        trace.push({ agent, tool: call.name, args: call.args ?? {}, ms: Date.now() - t0, ok: false, error: msg });
       }
-      responses.push({ functionResponse: { name: c.name, response: { result } } });
-    }
+      return { functionResponse: { name: call.name, response: { result } } };
+    }));
     contents.push({ role: "user", parts: responses });
+    emit?.({ type: "status", text: "Reasoning over the results…" });
   }
-  return { agent, final: { answer: "I could not finish this analysis within the step limit. Try a narrower question." }, trace, results, model, contents };
+  return { final: { answer: "I could not finish this analysis within the step limit. Try a narrower question." }, trace, results, model, contents };
 }
 
-export async function chat(ctx: Ctx, message: string, history: Row[]) {
+export async function chat(ctx: Ctx, message: string, history: Row[], emit?: Emit) {
   if (!KEY()) {
     return { answer: "The AI copilot is not configured yet (GEMINI_API_KEY secret missing). All dashboard analytics and editing still work.", agents: [], refusal_type: "NOT_CONFIGURED", evidence: [], assumptions: [], gaps: [], proposals: [], trace: [], verification: { status: "no_numbers", checked: 0, verified: 0, unverified: [] } };
   }
   const t0 = Date.now();
-  const r = await route(message, history, ctx.asOf);
+  emit?.({ type: "status", text: "Reading the question…" });
+  const r = await route(message, history, ctx.asOf, emit);
   if (r.out_of_scope || !r.agents.length) {
     return { answer: "That is outside what I can help with here. I answer questions about the CampusFest sponsorship pipeline, cash before the fest, and what the team should do next.", agents: [], refusal_type: "OUT_OF_SCOPE", evidence: [], assumptions: [], gaps: [], follow_ups: ["Are we on track as of the dashboard date?", "Which channel should we double down on?"], proposals: [], trace: [], verification: { status: "no_numbers", checked: 0, verified: 0, unverified: [] }, route: r, ms: Date.now() - t0 };
   }
-  const proposals: Row[] = [], prior: Row[] = [], runs: AgentRun[] = [];
-  for (const a of r.agents) {
-    const run = await runAgent(a, message, history, ctx, prior, proposals);
-    runs.push(run);
-    prior.push({ agent: AGENT_LABEL[a], answer: run.final?.answer ?? "" });
-  }
-  const last = runs[runs.length - 1];
-  const allResults = runs.flatMap((x) => x.results).concat(proposals);
+  emit?.({ type: "route", agents: r.agents.map((a) => AGENT_LABEL[a]), text: `Working as ${r.agents.map((a) => AGENT_LABEL[a]).join(" + ")}` });
+  const proposals: Row[] = [];
+  let run = await runTeam(r.agents, message, history, ctx, proposals, emit);
   const histTexts = history.slice(-6).map((h) => String(h.text ?? ""));
-  let allowed = collectAllowed(allResults, [message, ctx.asOf, ...histTexts]);
-  const merged = mergeFinal(runs);
-  let v = verify([merged.answer, ...(merged.evidence ?? []).map((e: Row) => String(e.value ?? "")), ...(merged.evidence ?? []).map((e: Row) => String(e.claim ?? ""))], allowed);
+  const check = (x: Run) => {
+    const f = x.final ?? {};
+    const allowed = collectAllowed([...x.results, ...proposals], [message, ctx.asOf, ...histTexts]);
+    return verify([String(f.answer ?? ""), ...(f.evidence ?? []).map((e: Row) => String(e.value ?? "")), ...(f.evidence ?? []).map((e: Row) => String(e.claim ?? ""))], allowed);
+  };
+  emit?.({ type: "status", text: "Checking every number against tool output…" });
+  let v = check(run);
   let repaired = false;
   if (v.status === "unverified") {
-    // one repair round with the last agent: re-derive or remove unverifiable numbers
-    const fix = await runAgent(last.agent, message, history, ctx, prior.slice(0, -1), proposals,
-      `VERIFICATION FAILED. These numbers do not appear in any tool result: ${v.unverified.join(", ")}. Re-check them with tools (e.g. what_changed, conversion_rate, query_metric) or remove them, then call final_answer again.`,
-      last.contents);
-    runs[runs.length - 1] = { ...fix, trace: [...last.trace, ...fix.trace], results: [...last.results, ...fix.results] };
-    allowed = collectAllowed(runs.flatMap((x) => x.results).concat(proposals), [message, ctx.asOf, ...histTexts]);
-    const m2 = mergeFinal(runs);
-    v = verify([m2.answer, ...(m2.evidence ?? []).map((e: Row) => String(e.value ?? "")), ...(m2.evidence ?? []).map((e: Row) => String(e.claim ?? ""))], allowed);
-    Object.assign(merged, m2);
+    emit?.({ type: "status", text: `Re-checking ${v.unverified.length} number(s) that did not match…` });
+    const fix = await runTeam(r.agents, message, history, ctx, proposals, emit,
+      `VERIFICATION FAILED. These numbers do not appear in any tool result: ${v.unverified.join(", ")}. Re-check them with tools (e.g. what_changed, conversion_rate, query_metric) or remove them, then call final_answer again.`, run.contents);
+    run = { ...fix, trace: [...run.trace, ...fix.trace], results: [...run.results, ...fix.results] };
+    v = check(run);
     repaired = true;
   }
+  const f = run.final ?? {};
   return {
-    answer: merged.answer, agents: runs.map((x) => AGENT_LABEL[x.agent]), refusal_type: normRefusal(merged.refusal_type),
-    evidence: merged.evidence ?? [], assumptions: merged.assumptions ?? [], gaps: merged.gaps ?? [], follow_ups: merged.follow_ups ?? [],
+    answer: String(f.answer ?? ""), agents: r.agents.map((a) => AGENT_LABEL[a]), refusal_type: normRefusal(f.refusal_type),
+    evidence: f.evidence ?? [], assumptions: dedupe(f.assumptions ?? []), gaps: [...new Set((f.gaps ?? []) as string[])], follow_ups: [...new Set((f.follow_ups ?? []) as string[])].slice(0, 3),
     proposals: proposals.map((p) => ({ proposal_id: p.proposal_id, kind: p.kind, payload: p.payload, rationale: p.rationale, status: p.status })),
-    trace: runs.flatMap((x) => x.trace), verification: { ...v, repaired }, route: r, model: last.model, as_of: ctx.asOf, ms: Date.now() - t0,
+    trace: run.trace, verification: { ...v, repaired }, route: r, model: run.model, as_of: ctx.asOf, ms: Date.now() - t0,
   };
 }
 
 function normRefusal(x: unknown) {
   const s = String(x ?? "").toUpperCase().trim();
   return ["NOT_IN_DATA", "CAUSAL", "SMALL_SAMPLE", "OUT_OF_RANGE", "AMBIGUOUS", "OUT_OF_SCOPE"].includes(s) ? s : null;
-}
-
-function mergeFinal(runs: AgentRun[]) {
-  const finals = runs.map((r) => r.final ?? {});
-  const last = finals[finals.length - 1];
-  const parts = finals.map((f, i) => ({ who: AGENT_LABEL[runs[i].agent], text: String(f.answer ?? "").trim() })).filter((p, i) => i === 0 || (p.text && !/^no additional findings\.?$/i.test(p.text)));
-  const answer = parts.length > 1 ? parts.map((p) => `${p.who}: ${p.text}`).join("\n\n") : (parts[0]?.text ?? last.answer ?? "");
-  const cat = (k: string) => finals.flatMap((f) => (Array.isArray(f[k]) ? f[k] : []));
-  return { answer, evidence: cat("evidence"), assumptions: dedupe(cat("assumptions")), gaps: [...new Set(cat("gaps"))], follow_ups: [...new Set(cat("follow_ups"))].slice(0, 3), refusal_type: finals.map((f) => f.refusal_type).find((x) => x && x !== "null") ?? null };
 }
 function dedupe(a: Row[]) { const s = new Set<string>(); return a.filter((x) => { const k = JSON.stringify(x); if (s.has(k)) return false; s.add(k); return true; }); }
