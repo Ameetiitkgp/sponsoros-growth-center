@@ -1,0 +1,589 @@
+// SponsorOS Growth Center: dashboard + campaign/task manager + embedded copilot.
+// All analytics come from the API (SQL functions); this file only renders and sends edits.
+import { api, workspaceId } from "./api.js";
+import { esc, inr, lakh, int, pct, dateLabel, dateTime, addDays, daysBetween, STAGES, stageLabel, statusLabel, badge, sim, assumption } from "./format.js";
+import { lineChart, barRows, funnel } from "./charts.js";
+import { initChat, renderChat } from "./chat.js";
+
+const MIN = "2025-01-15", MAX = "2025-04-20", FEST = "2025-04-12";
+const TABS = [
+  ["overview", "Overview"], ["campaigns", "Campaigns"], ["pipeline", "Pipeline"], ["deals", "Deals"],
+  ["cash", "Cash (sim)"], ["tasks", "Tasks"], ["rules", "Rules & assumptions"], ["activity", "Activity"], ["about", "How it works"],
+];
+
+export const state = {
+  ws: workspaceId(),
+  asOf: localGet("asOf") || "2025-03-15",
+  tab: (location.hash || "").replace("#", "") || "overview",
+  data: null, loading: false, error: null, forecast: null, forecastBusy: false,
+  dealFilter: { q: "", stage: "", campaign: "", owner: "" },
+};
+if (!TABS.some(([k]) => k === state.tab)) state.tab = "overview";
+
+function localGet(k) { try { return localStorage.getItem("sponsoros.gc." + k); } catch { return null; } }
+function localSet(k, v) { try { localStorage.setItem("sponsoros.gc." + k, v); } catch { /* ignore */ } }
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const teamName = (id) => state.data?.team?.find((t) => t.owner_id === id)?.owner_name ?? id ?? "–";
+const campName = (id) => state.data?.campaigns?.find((c) => c.campaign_id === id)?.campaign_name ?? id ?? "–";
+
+// ---------------- data loading ----------------
+let loadSeq = 0;
+export async function load() {
+  const seq = ++loadSeq;
+  state.loading = true; state.error = null;
+  renderStatus();
+  try {
+    const d = await api.bootstrap(state.ws, state.asOf);
+    if (seq !== loadSeq) return;
+    state.data = d;
+  } catch (e) {
+    if (seq !== loadSeq) return;
+    state.error = e.message;
+  } finally {
+    if (seq === loadSeq) { state.loading = false; render(); }
+  }
+}
+
+export async function mutate(op, args, okMsg) {
+  try {
+    const r = await api.mutate(state.ws, op, args);
+    toast(okMsg || "Saved", "ok");
+    state.forecast = null;
+    await load();
+    return r;
+  } catch (e) {
+    toast(e.message, "err");
+    throw e;
+  }
+}
+
+export function toast(msg, kind = "ok") {
+  const t = document.createElement("div");
+  t.className = `toast t-${kind}`;
+  t.textContent = msg;
+  $("#toasts").appendChild(t);
+  setTimeout(() => t.remove(), kind === "err" ? 7000 : 3500);
+}
+
+// ---------------- header / date control ----------------
+function setDate(d, { reload = true } = {}) {
+  if (!d || d < MIN) d = MIN;
+  if (d > MAX) d = MAX;
+  state.asOf = d;
+  localSet("asOf", d);
+  $("#asof").value = d;
+  $("#asof-range").value = daysBetween(MIN, d);
+  $("#asof-label").textContent = dateLabel(d) + " 2025";
+  if (reload) load();
+}
+
+function initHeader() {
+  const range = $("#asof-range");
+  range.max = String(daysBetween(MIN, MAX));
+  let t;
+  range.addEventListener("input", () => {
+    const d = addDays(MIN, Number(range.value));
+    $("#asof-label").textContent = dateLabel(d) + " 2025";
+    clearTimeout(t); t = setTimeout(() => setDate(d), 250);
+  });
+  $("#asof").addEventListener("change", (e) => setDate(e.target.value));
+  document.querySelectorAll("[data-date]").forEach((b) => b.addEventListener("click", () => setDate(b.dataset.date)));
+  $("#reset-btn").addEventListener("click", () => confirmDialog("Reset your workspace?", "Removes every edit, task, proposal and override you made. The original dataset is never changed.", async () => {
+    await mutate("reset", {}, "Workspace reset to the original dataset");
+    localSet("chat." + state.ws, "[]");
+    initChat(true);
+  }));
+  $("#ws-chip").textContent = state.ws;
+  $("#ws-copy").addEventListener("click", async () => {
+    const url = `${location.origin}${location.pathname}?ws=${state.ws}`;
+    try { await navigator.clipboard.writeText(url); toast("Workspace link copied: open it on any device to continue"); } catch { prompt("Copy this link", url); }
+  });
+  setDate(state.asOf, { reload: false });
+}
+
+function renderTabs() {
+  $("#tabs").innerHTML = TABS.map(([k, label]) => `<button class="tab ${state.tab === k ? "on" : ""}" data-tab="${k}">${esc(label)}</button>`).join("");
+}
+
+function renderStatus() {
+  $("#status").innerHTML = state.loading ? `<span class="spin"></span> Updating…` : state.error ? `<span class="err-dot"></span> ${esc(state.error)}` : "";
+}
+
+// ---------------- main render ----------------
+export function render() {
+  renderTabs(); renderStatus();
+  const main = $("#main");
+  if (!state.data) {
+    main.innerHTML = state.error
+      ? `<div class="panel"><h2>Could not load the Growth Center</h2><p class="muted">${esc(state.error)}</p><button class="btn" id="retry">Retry</button></div>`
+      : `<div class="skeleton-grid">${Array.from({ length: 8 }, () => '<div class="skel"></div>').join("")}</div>`;
+    $("#retry")?.addEventListener("click", load);
+    return;
+  }
+  const views = { overview, campaigns, pipeline, deals, cash, tasks, rules, activity, about };
+  main.innerHTML = views[state.tab](state.data);
+  afterRender[state.tab]?.(state.data);
+  renderChat();
+}
+
+const afterRender = {};
+
+// ---------------- Overview ----------------
+function overallStatus(campaignId, rules) {
+  const st = rules.filter((r) => r.campaign_id === campaignId).map((r) => r.status);
+  if (st.includes("stop")) return "stop";
+  if (st.includes("scale") && st.every((s) => ["scale", "not_applicable", "insufficient_sample"].includes(s))) return "scale";
+  if (st.every((s) => ["not_applicable", "insufficient_sample"].includes(s))) return "insufficient_sample";
+  return "change";
+}
+
+function overview(d) {
+  const k = d.kpis;
+  const daysToFest = k.days_to_fest;
+  const pace = (v, g) => (g ? `${int(v)} <span class="muted">/ ${int(g)}</span>` : int(v));
+  const camps = d.campaigns.filter((c) => c.channel_group !== "planned");
+  const cashShare = k.sim_cash_signed ? k.sim_cash_collected_before_fest / k.sim_cash_signed : 0;
+  const groups = ["warm", "inbound", "cold"].map((g) => ({
+    label: g === "warm" ? "Warm intros & referrals" : g === "inbound" ? "Inbound form" : "Cold outreach",
+    value: camps.filter((c) => c.channel_group === g).reduce((s, c) => s + Number(c.confirmed_value || 0), 0),
+    hours: camps.filter((c) => c.channel_group === g).reduce((s, c) => s + Number(c.team_hours_sim || 0), 0), g,
+  }));
+  const headline = k.confirmed_deals >= k.confirmed_partnerships_goal
+    ? `On target: ${k.confirmed_deals} of ${k.confirmed_partnerships_goal} partnerships confirmed`
+    : `${k.confirmed_partnerships_goal - k.confirmed_deals} partnerships short of the ${k.target_version.toLowerCase()} goal`;
+  return `
+  <section class="hero">
+    <div>
+      <p class="eyebrow">As of ${esc(dateLabel(state.asOf))} 2025 · ${daysToFest > 0 ? `${daysToFest} days to fest` : daysToFest === 0 ? "fest day" : `${-daysToFest} days after fest opened`}</p>
+      <h1>${esc(headline)}</h1>
+      <p class="lede">${esc(lakh(k.confirmed_value))} confirmed value, of which ${esc(lakh(k.cash_type_value))} is cash-type. Simulated collections show ${esc(lakh(k.sim_cash_collected_before_fest))} in the bank before the fest (${esc(pct(cashShare))} of signed cash), against a ${esc(lakh(k.cash_target_base))} base target.</p>
+    </div>
+  </section>
+  <section class="kpis">
+    ${kpi("Confirmed partnerships", pace(k.confirmed_deals, k.confirmed_partnerships_goal), progress(k.confirmed_deals, k.confirmed_partnerships_goal), `Target: ${k.target_version}`)}
+    ${kpi("Qualified brands", pace(k.qualified_brands, k.qualified_brands_goal), progress(k.qualified_brands, k.qualified_brands_goal), "Latest qualification = qualified")}
+    ${kpi("Confirmed value", esc(lakh(k.confirmed_value)), "", `Cash-type ${lakh(k.cash_type_value)} · in-kind ${lakh(k.in_kind_value)} (₹0 cash)`)}
+    ${kpi(`Cash before fest ${sim()}`, esc(lakh(k.sim_cash_collected_before_fest)), progress(k.sim_cash_collected_before_fest, k.cash_target_base), `Base target ${lakh(k.cash_target_base)} ${"·"} stretch ${lakh(k.cash_target_stretch)}`)}
+    ${kpi(`Cash at risk ${sim()}`, `<span class="neg">${esc(lakh(k.sim_cash_at_risk))}</span>`, "", "Signed cash expected after fest opening")}
+    ${kpi("Open pipeline", esc(lakh(k.open_value)), "", `${int(k.open_opportunities)} open · ${int(k.stale_open_opportunities)} idle > 14 days`)}
+  </section>
+  <section class="grid2">
+    <div class="panel"><div class="panel-h"><h2>Partnerships vs goal</h2><span class="muted small">weekly, cumulative</span></div><div class="fig" id="ch-deals"></div>
+      <div class="legend"><i style="background:var(--accent)"></i>Confirmed <i class="dash"></i>Goal in force</div></div>
+    <div class="panel"><div class="panel-h"><h2>Cash: signed vs collected before fest</h2>${sim()}</div><div class="fig" id="ch-cash"></div>
+      <div class="legend"><i style="background:var(--ink)"></i>Cash-type value signed <i style="background:var(--good)"></i>Collected before fest (sim)</div></div>
+  </section>
+  <section class="grid2">
+    <div class="panel"><div class="panel-h"><h2>Funnel</h2><span class="muted small">different populations, counted separately</span></div>
+      ${funnel([
+        { label: "Brands touched", value: k.brands_touched, note: `${int(k.outreach_sent)} outreach sends (events)` },
+        { label: "Brands with a positive reply", value: k.positive_reply_brands },
+        { label: "Qualified brands", value: k.qualified_brands },
+        { label: "Opportunities", value: k.opportunities },
+        { label: "Confirmed partnerships", value: k.confirmed_deals, note: `${int(k.lost_deals)} lost · ${int(k.withdrawn_deals)} withdrawn` },
+      ])}
+    </div>
+    <div class="panel"><div class="panel-h"><h2>Where the value came from</h2><span class="muted small">confirmed value by channel</span></div>
+      ${barRows(groups.map((g) => ({ label: g.label, value: g.value, g: g.g })), { format: lakh, colorFor: (r) => (r.g === "cold" ? "var(--bad)" : "var(--good)") })}
+      <p class="small muted">Simulated team hours: warm ${int(Math.round(groups[0].hours))} h, inbound ${int(Math.round(groups[1].hours))} h, cold ${int(Math.round(groups[2].hours))} h. ${sim()}</p>
+    </div>
+  </section>
+  <section class="panel">
+    <div class="panel-h"><h2>Decision board</h2><span class="muted small">Slide 3 rules, evaluated live ${assumption()}</span></div>
+    <div class="decisions">
+      ${camps.map((c) => {
+        const s = overallStatus(c.campaign_id, d.rules);
+        return `<button class="decision d-${s}" data-goto="campaigns"><b>${esc(c.campaign_name)}</b><span>${esc(statusLabel(s))}</span><small>${int(c.confirmed_deals)} deals · ${esc(lakh(c.confirmed_value))} · ${int(Math.round(c.team_hours_sim))} h</small></button>`;
+      }).join("")}
+    </div>
+  </section>`;
+}
+afterRender.overview = (d) => {
+  const w = d.weekly;
+  const labels = w.map((r) => dateLabel(r.week_end));
+  const festIdx = w.findIndex((r) => r.week_end >= FEST);
+  lineChart($("#ch-deals"), { title: "Partnerships vs goal", labels, series: [
+    { name: "Goal", color: "var(--muted)", values: w.map((r) => r.confirmed_goal), dashed: true, step: true },
+    { name: "Confirmed", color: "var(--accent)", values: w.map((r) => r.confirmed_deals) },
+  ], markers: festIdx >= 0 ? [{ index: festIdx, label: "Fest" }] : [] });
+  lineChart($("#ch-cash"), { title: "Cash", labels, yFormat: (v) => lakh(v), series: [
+    { name: "Signed", color: "var(--ink)", values: w.map((r) => r.cash_type_value) },
+    { name: "Collected", color: "var(--good)", values: w.map((r) => r.sim_cash_collected_before_fest) },
+  ], markers: festIdx >= 0 ? [{ index: festIdx, label: "Fest" }] : [] });
+};
+
+function kpi(label, value, extra, note) {
+  return `<div class="kpi"><div class="kpi-l">${label}</div><div class="kpi-v">${value}</div>${extra}<div class="kpi-n">${esc(note)}</div></div>`;
+}
+function progress(v, g) {
+  if (!g) return "";
+  const p = Math.max(0, Math.min(100, (Number(v) / Number(g)) * 100));
+  return `<div class="prog"><div style="width:${p}%"></div></div>`;
+}
+
+// ---------------- Campaigns ----------------
+function campaigns(d) {
+  const rows = d.campaigns;
+  const ruleCell = (id, rid) => {
+    const r = d.rules.find((x) => x.campaign_id === id && x.rule_id === rid);
+    if (!r) return "<td>–</td>";
+    const v = r.value === null ? "–" : rid === "R4" ? lakh(r.value) : rid === "R3" ? pct(r.value) : Number(r.value).toFixed(2);
+    return `<td><span class="rule r-${esc(r.status)}" title="${esc(r.label)}: ${esc(v)} (sample ${esc(r.sample)}, min ${esc(r.min_sample)})">${esc(v)}</span></td>`;
+  };
+  return `
+  <div class="panel">
+    <div class="panel-h"><h2>Campaigns</h2><div class="row-gap"><button class="btn" id="add-campaign">+ Plan a campaign</button></div></div>
+    <p class="muted small">Brand counts are distinct brands per campaign (a brand reached by two campaigns appears in both). Deals are attributed to the campaign recorded when the opportunity was created. Rule cells are coloured by the live Scale / Change / Stop status. ${sim()} applies to hours and ₹ per hour.</p>
+    <div class="scroll"><table class="tbl">
+      <thead><tr><th>Campaign</th><th>Group</th><th>Status</th><th>Owner</th><th class="num">Brands</th><th class="num">Sends</th><th class="num">Positive</th><th class="num">Meetings</th><th class="num">Qualified</th><th class="num">Opps</th><th class="num">Deals</th><th class="num">Value</th><th class="num">Hours</th><th>R1 mtg/100</th><th>R2 deals/10</th><th>R3 +reply</th><th>R4 ₹/h</th><th></th></tr></thead>
+      <tbody>${rows.map((c) => `<tr>
+        <td><b>${esc(c.campaign_name)}</b><div class="muted small">${esc(c.campaign_id)}${c.is_new ? " · new" : ""}</div></td>
+        <td>${badge(c.channel_group, c.channel_group)}</td>
+        <td>${badge(c.status, c.status === "active" ? "neutral" : c.status === "planned" ? "assume" : "bad")}</td>
+        <td>${esc(teamName(c.owner_id))}</td>
+        <td class="num">${int(c.brands_touched ?? 0)}</td><td class="num">${int(c.outreach_sent ?? 0)}</td><td class="num">${int(c.positive_reply_brands ?? 0)}</td>
+        <td class="num">${int(c.meetings_held ?? 0)}</td><td class="num">${int(c.qualified_brands ?? 0)}</td><td class="num">${int(c.opportunities ?? 0)}</td>
+        <td class="num"><b>${int(c.confirmed_deals ?? 0)}</b></td><td class="num">${esc(lakh(c.confirmed_value ?? 0))}</td><td class="num">${int(Math.round(c.team_hours_sim ?? 0))}</td>
+        ${ruleCell(c.campaign_id, "R1")}${ruleCell(c.campaign_id, "R2")}${ruleCell(c.campaign_id, "R3")}${ruleCell(c.campaign_id, "R4")}
+        <td><button class="btn sm ghost" data-edit-campaign="${esc(c.campaign_id)}">Edit</button></td></tr>`).join("")}</tbody>
+    </table></div>
+  </div>`;
+}
+
+function campaignForm(c) {
+  const team = state.data.team;
+  return `
+    <label>Name<input name="campaign_name" value="${esc(c?.campaign_name ?? "")}" ${c && !c.is_new ? "disabled" : "required"} maxlength="80"></label>
+    ${c && !c.is_new ? "" : `<label>Channel group<select name="channel_group">${["planned", "warm", "inbound", "cold"].map((g) => `<option ${c?.channel_group === g ? "selected" : ""}>${g}</option>`).join("")}</select></label>`}
+    <label>Status<select name="status">${["active", "paused", "stopped", "planned"].map((s) => `<option ${(c?.status ?? "planned") === s ? "selected" : ""}>${s}</option>`).join("")}</select></label>
+    <label>Owner<select name="owner_id">${team.map((t) => `<option value="${esc(t.owner_id)}" ${c?.owner_id === t.owner_id ? "selected" : ""}>${esc(t.owner_name)}</option>`).join("")}</select></label>
+    <label>Planned hours per week ${assumption()}<input name="weekly_hours" type="number" min="0" max="200" step="1" value="${esc(c?.weekly_hours ?? "")}"></label>
+    <label>Objective<input name="objective" value="${esc(c?.objective ?? "")}" maxlength="200"></label>`;
+}
+
+// ---------------- Pipeline ----------------
+function pipeline(d) {
+  const rows = d.pipeline;
+  const byStage = ["prospecting", "contacted", "proposal_sent", "negotiating"].map((s) => ({ label: stageLabel(s), value: rows.filter((r) => r.stage === s).reduce((a, r) => a + Number(r.proposed_value_inr || 0), 0), n: rows.filter((r) => r.stage === s).length }));
+  const stale = rows.filter((r) => r.stale);
+  return `
+  <section class="grid2">
+    <div class="panel"><div class="panel-h"><h2>₹ stuck per stage</h2><span class="muted small">open opportunities, proposed face value</span></div>
+      ${barRows(byStage.map((b) => ({ label: `${b.label} (${b.n})`, value: b.value })), { format: lakh })}</div>
+    <div class="panel"><div class="panel-h"><h2>Idle deals</h2><span class="muted small">more than 14 days in the same stage</span></div>
+      <p class="big">${int(stale.length)} <span class="muted">deals · ${esc(lakh(stale.reduce((a, r) => a + Number(r.proposed_value_inr || 0), 0)))}</span></p>
+      <p class="muted small">"Pays before fest?" assumes the deal is signed now, then median days to confirm, onboarding and terms from the ${sim()} model. Deals that cannot pay in time are still worth closing, but not for the pre-fest cash goal.</p></div>
+  </section>
+  <div class="panel">
+    <div class="panel-h"><h2>Open pipeline</h2><button class="btn" id="add-opp">+ Add opportunity</button></div>
+    <div class="scroll"><table class="tbl">
+      <thead><tr><th>Brand</th><th>Campaign</th><th>Owner</th><th>Stage</th><th class="num">Value</th><th class="num">Days in stage</th><th class="num">P(confirm)</th><th class="num">Weighted</th><th>Pays before fest?</th><th></th></tr></thead>
+      <tbody>${rows.length ? rows.map((r) => `<tr class="${r.stale ? "stale" : ""}">
+        <td><b>${esc(r.brand_name)}</b><div class="muted small">${esc(r.opportunity_id)} · ${esc(r.support_type)}</div></td><td>${esc(r.campaign_name)}</td><td>${esc(r.owner_name)}</td>
+        <td>${badge(stageLabel(r.stage))}</td><td class="num">${esc(inr(r.proposed_value_inr))}</td><td class="num">${int(r.days_in_stage)}</td>
+        <td class="num">${esc(pct(r.p_confirm))}</td><td class="num">${esc(inr(r.weighted_value))}</td>
+        <td>${r.support_type !== "cash" ? badge("in-kind: ₹0", "neutral") : r.cash_before_fest_feasible ? badge(`yes · ${dateLabel(r.expected_cash_date)}`, "good") : badge(`no · ${dateLabel(r.expected_cash_date)}`, "bad")}</td>
+        <td><button class="btn sm ghost" data-edit-deal="${esc(r.opportunity_id)}">Update</button></td></tr>`).join("") : `<tr><td colspan="10" class="muted center">No open opportunities as of this date.</td></tr>`}</tbody>
+    </table></div>
+  </div>`;
+}
+
+// ---------------- Deals (all opportunities) ----------------
+function deals(d) {
+  const f = state.dealFilter;
+  const q = f.q.trim().toLowerCase();
+  const rows = d.opportunities.filter((o) => (!f.stage || o.stage === f.stage) && (!f.campaign || o.campaign_id === f.campaign) && (!f.owner || o.owner_id === f.owner) && (!q || `${o.brand_name} ${o.opportunity_id} ${o.industry}`.toLowerCase().includes(q)));
+  const conf = rows.filter((o) => o.stage === "partner_confirmed");
+  return `
+  <div class="panel">
+    <div class="panel-h"><h2>All opportunities</h2><button class="btn" id="add-opp">+ Add opportunity</button></div>
+    <div class="filters">
+      <input id="f-q" placeholder="Search brand, id, industry" value="${esc(f.q)}">
+      <select id="f-stage"><option value="">All stages</option>${STAGES.map((s) => `<option value="${s}" ${f.stage === s ? "selected" : ""}>${esc(stageLabel(s))}</option>`).join("")}</select>
+      <select id="f-campaign"><option value="">All campaigns</option>${d.campaigns.map((c) => `<option value="${esc(c.campaign_id)}" ${f.campaign === c.campaign_id ? "selected" : ""}>${esc(c.campaign_name)}</option>`).join("")}</select>
+      <select id="f-owner"><option value="">All owners</option>${d.team.map((t) => `<option value="${esc(t.owner_id)}" ${f.owner === t.owner_id ? "selected" : ""}>${esc(t.owner_name)}</option>`).join("")}</select>
+    </div>
+    <p class="muted small">${int(rows.length)} shown · ${int(conf.length)} confirmed worth ${esc(inr(conf.reduce((a, o) => a + Number(o.confirmed_value_inr || 0), 0)))}. Edits add a new dated version (CRM style), so earlier dates are unaffected.</p>
+    <div class="scroll"><table class="tbl">
+      <thead><tr><th>Brand</th><th>Industry</th><th>Campaign</th><th>Owner</th><th>Stage</th><th>Support</th><th class="num">Proposed</th><th class="num">Confirmed</th><th class="num">Days in stage</th><th></th></tr></thead>
+      <tbody>${rows.map((o) => `<tr>
+        <td><b>${esc(o.brand_name)}</b><div class="muted small">${esc(o.opportunity_id)}${o.is_new ? " · added by you" : ""}${o.ever_confirmed && o.stage !== "partner_confirmed" ? " · was confirmed earlier" : ""}</div></td>
+        <td>${esc(o.industry ?? "–")}</td><td>${esc(o.campaign_name)}</td><td>${esc(o.owner_name)}</td>
+        <td>${badge(stageLabel(o.stage), o.stage === "partner_confirmed" ? "good" : ["lost", "withdrawn"].includes(o.stage) ? "bad" : "neutral")}</td>
+        <td>${esc(o.support_type === "in_kind" ? "in-kind" : "cash")}</td>
+        <td class="num">${esc(inr(o.proposed_value_inr))}</td><td class="num">${o.stage === "partner_confirmed" ? `<b>${esc(inr(o.confirmed_value_inr))}</b>` : "–"}</td><td class="num">${int(o.days_in_stage)}</td>
+        <td><button class="btn sm ghost" data-edit-deal="${esc(o.opportunity_id)}">Edit</button></td></tr>`).join("")}</tbody>
+    </table></div>
+  </div>`;
+}
+
+function dealForm(o) {
+  return `
+    <p class="muted small">${esc(o.brand_name)} · ${esc(o.opportunity_id)} · ${esc(o.campaign_name)} · currently <b>${esc(stageLabel(o.stage))}</b></p>
+    <label>Stage<select name="stage">${STAGES.map((s) => `<option value="${s}" ${o.stage === s ? "selected" : ""}>${esc(stageLabel(s))}</option>`).join("")}</select></label>
+    <label>Proposed value (₹)<input name="proposed_value_inr" type="number" min="0" step="1000" value="${esc(o.proposed_value_inr)}"></label>
+    <label>Confirmed value (₹) <span class="muted small">(only used when stage is Confirmed)</span><input name="confirmed_value_inr" type="number" min="0" step="1000" value="${esc(o.confirmed_value_inr || "")}"></label>
+    <label>Owner<select name="owner_id">${state.data.team.map((t) => `<option value="${esc(t.owner_id)}" ${o.owner_id === t.owner_id ? "selected" : ""}>${esc(t.owner_name)}</option>`).join("")}</select></label>
+    <label>Effective date<input name="effective_date" type="date" min="${MIN}" max="${MAX}" value="${esc(state.asOf)}"></label>
+    <label>Note<input name="note" maxlength="200" placeholder="Why the change"></label>`;
+}
+
+function newOppForm() {
+  const d = state.data;
+  return `
+    <label>Brand name <span class="muted small">(existing or new)</span><input name="brand_name" list="brand-list" required maxlength="80"><datalist id="brand-list">${d.brands.map((b) => `<option value="${esc(b.brand_name)}">`).join("")}</datalist></label>
+    <label>Industry <span class="muted small">(for a new brand)</span><input name="industry" maxlength="60"></label>
+    <label>Campaign<select name="campaign_id">${d.campaigns.map((c) => `<option value="${esc(c.campaign_id)}">${esc(c.campaign_name)}</option>`).join("")}</select></label>
+    <label>Support type<select name="support_type"><option value="cash">cash</option><option value="in_kind">in-kind (₹0 cash)</option></select></label>
+    <label>Stage<select name="stage">${STAGES.map((s) => `<option value="${s}">${esc(stageLabel(s))}</option>`).join("")}</select></label>
+    <label>Proposed value (₹)<input name="proposed_value_inr" type="number" min="0" step="1000" required></label>
+    <label>Confirmed value (₹) <span class="muted small">(if confirmed)</span><input name="confirmed_value_inr" type="number" min="0" step="1000"></label>
+    <label>Owner<select name="owner_id">${d.team.map((t) => `<option value="${esc(t.owner_id)}">${esc(t.owner_name)}</option>`).join("")}</select></label>
+    <label>Effective date<input name="effective_date" type="date" min="${MIN}" max="${MAX}" value="${esc(state.asOf)}"></label>`;
+}
+
+// ---------------- Cash ----------------
+function cash(d) {
+  const k = d.kpis, rows = d.cash, f = state.forecast;
+  return `
+  <div class="note-sim">${sim()} The workbook has no invoices, payment dates or bank receipts. This ledger simulates each confirmed cash deal deterministically (advance %, payment terms, vendor onboarding, late payments) so the pre-fest cash goal can be managed. Override terms per deal to test collection strategies.</div>
+  <section class="kpis">
+    ${kpi("Signed cash", esc(lakh(k.sim_cash_signed)), "", `${int(rows.length)} confirmed cash deals`)}
+    ${kpi("Collected before fest", esc(lakh(k.sim_cash_collected_before_fest)), progress(k.sim_cash_collected_before_fest, k.cash_target_base), `Base target ${lakh(k.cash_target_base)}`)}
+    ${kpi("Unpaid as of date", esc(lakh(k.sim_cash_unpaid)), "", "Signed, not yet received")}
+    ${kpi("At risk (after fest)", `<span class="neg">${esc(lakh(k.sim_cash_at_risk))}</span>`, "", "Expected after 12 Apr 10:00")}
+  </section>
+  <div class="panel">
+    <div class="panel-h"><h2>Forecast: cash before fest</h2><button class="btn" id="run-forecast" ${state.forecastBusy ? "disabled" : ""}>${state.forecastBusy ? "Running…" : f ? "Re-run" : "Run Monte Carlo (5,000 runs)"}</button></div>
+    ${f ? `
+      <div class="fc">
+        <div><span class="muted small">P10</span><b>${esc(lakh(f.p10_inr))}</b></div>
+        <div><span class="muted small">P50</span><b>${esc(lakh(f.p50_inr))}</b></div>
+        <div><span class="muted small">P90</span><b>${esc(lakh(f.p90_inr))}</b></div>
+        <div><span class="muted small">P(hit base ${esc(lakh(f.target_base_inr))})</span><b>${esc(pct(f.p_hit_base))}</b></div>
+        <div><span class="muted small">P(hit stretch ${esc(lakh(f.target_stretch_inr))})</span><b>${esc(pct(f.p_hit_stretch))}</b></div>
+      </div>
+      <p class="small">Already collected ${esc(lakh(f.already_collected_before_fest_inr))} · expected from signed-unpaid ${esc(lakh(f.expected_from_signed_unpaid_inr))} · expected from open pipeline ${esc(lakh(f.expected_from_open_pipeline_inr))}.</p>
+      <details><summary>Top drivers and method</summary><ul class="small">${f.top_drivers.map((t) => `<li>${esc(t.brand_name)} (${esc(t.opportunity_id)}): ${esc(lakh(t.expected_cash_before_fest_inr))} expected</li>`).join("")}</ul><p class="small muted">${esc(f.method)}</p></details>` : `<p class="muted small">Simulates the rest of the season from data visible on ${esc(dateLabel(state.asOf))}: which open deals confirm (stage odds from history), when, and when each pays. Seeded, so results are reproducible.</p>`}
+  </div>
+  <div class="panel">
+    <div class="panel-h"><h2>Simulated payment ledger</h2></div>
+    <div class="scroll"><table class="tbl">
+      <thead><tr><th>Brand</th><th>Owner</th><th class="num">Amount</th><th>Confirmed</th><th class="num">Advance</th><th class="num">Terms</th><th class="num">Onboarding</th><th class="num">Paid before fest</th><th class="num">Unpaid</th><th class="num">At risk</th><th>Final payment</th><th></th></tr></thead>
+      <tbody>${rows.length ? rows.map((r) => `<tr class="${r.at_risk_inr > 0 ? "risk" : ""}">
+        <td><b>${esc(r.brand_name)}</b><div class="muted small">${esc(r.opportunity_id)}${r.terms_overridden ? " · terms edited" : ""}</div></td><td>${esc(r.owner_name)}</td>
+        <td class="num">${esc(inr(r.amount_inr))}</td><td>${esc(dateLabel(r.confirmed_at))}</td><td class="num">${int(r.advance_pct)}%</td><td class="num">${int(r.terms_days)} d</td><td class="num">${int(r.onboarding_days)} d</td>
+        <td class="num">${esc(inr(r.paid_before_fest_inr))}</td><td class="num">${esc(inr(r.unpaid_inr))}</td><td class="num ${r.at_risk_inr > 0 ? "neg" : ""}">${esc(inr(r.at_risk_inr))}</td>
+        <td>${esc(dateLabel(r.expected_final_at))}${r.late_days ? ` <span class="muted small">(+${int(r.late_days)}d late)</span>` : ""}</td>
+        <td><button class="btn sm ghost" data-edit-terms="${esc(r.opportunity_id)}">Terms</button></td></tr>`).join("") : `<tr><td colspan="12" class="muted center">No confirmed cash deals as of this date.</td></tr>`}</tbody>
+    </table></div>
+  </div>`;
+}
+
+// ---------------- Tasks ----------------
+function tasks(d) {
+  const cols = [["todo", "To do"], ["in_progress", "In progress"], ["done", "Done"]];
+  const pending = d.proposals.filter((p) => p.status === "proposed");
+  return `
+  <div class="panel">
+    <div class="panel-h"><h2>Tasks</h2><button class="btn" id="add-task">+ New task</button></div>
+    ${pending.length ? `<p class="small">${int(pending.length)} copilot proposal(s) waiting for approval in the chat.</p>` : ""}
+    <div class="board">${cols.map(([s, label]) => {
+      const items = d.tasks.filter((t) => t.status === s);
+      return `<div class="col"><h3>${esc(label)} <span class="muted">${items.length}</span></h3>${items.map((t) => `
+        <div class="card p-${esc(t.priority)}">
+          <div class="card-t">${esc(t.title)}</div>
+          <div class="muted small">${esc(teamName(t.owner_id))} · due ${esc(t.due_on ? dateLabel(t.due_on) : "–")}${t.campaign_id ? ` · ${esc(campName(t.campaign_id))}` : ""}${t.opportunity_id ? ` · ${esc(t.opportunity_id)}` : ""}</div>
+          ${t.description ? `<div class="small">${esc(t.description)}</div>` : ""}
+          <div class="card-a">${t.source === "copilot" ? badge("from copilot", "assume") : ""}
+            ${s !== "todo" ? `<button class="btn sm ghost" data-task-move="${esc(t.task_id)}" data-to="${s === "done" ? "in_progress" : "todo"}">◀</button>` : ""}
+            ${s !== "done" ? `<button class="btn sm ghost" data-task-move="${esc(t.task_id)}" data-to="${s === "todo" ? "in_progress" : "done"}">▶</button>` : ""}
+            <button class="btn sm ghost" data-task-edit="${esc(t.task_id)}">Edit</button>
+            <button class="btn sm ghost" data-task-del="${esc(t.task_id)}">Delete</button></div>
+        </div>`).join("") || `<p class="muted small">Nothing here.</p>`}</div>`;
+    }).join("")}</div>
+  </div>`;
+}
+
+function taskForm(t) {
+  const d = state.data;
+  return `
+    <label>Title<input name="title" required minlength="3" maxlength="200" value="${esc(t?.title ?? "")}"></label>
+    <label>Owner<select name="owner_id">${d.team.map((m) => `<option value="${esc(m.owner_id)}" ${t?.owner_id === m.owner_id ? "selected" : ""}>${esc(m.owner_name)}</option>`).join("")}</select></label>
+    <label>Due date<input name="due_on" type="date" value="${esc(t?.due_on ?? addDays(state.asOf, 3))}"></label>
+    <label>Priority<select name="priority">${["high", "medium", "low"].map((p) => `<option ${(t?.priority ?? "medium") === p ? "selected" : ""}>${p}</option>`).join("")}</select></label>
+    <label>Status<select name="status">${["todo", "in_progress", "done"].map((p) => `<option ${(t?.status ?? "todo") === p ? "selected" : ""}>${p}</option>`).join("")}</select></label>
+    <label>Campaign<select name="campaign_id"><option value="">(none)</option>${d.campaigns.map((c) => `<option value="${esc(c.campaign_id)}" ${t?.campaign_id === c.campaign_id ? "selected" : ""}>${esc(c.campaign_name)}</option>`).join("")}</select></label>
+    <label>Opportunity id<input name="opportunity_id" value="${esc(t?.opportunity_id ?? "")}" placeholder="e.g. O001"></label>
+    <label>Description<textarea name="description" rows="2" maxlength="500">${esc(t?.description ?? "")}</textarea></label>`;
+}
+
+// ---------------- Rules & assumptions ----------------
+function rules(d) {
+  const ruleDefs = [...new Map(d.rules.map((r) => [r.rule_id, r])).values()];
+  const settings = d.settings;
+  return `
+  <div class="panel">
+    <div class="panel-h"><h2>Decision rules (Slide 3)</h2>${assumption()}</div>
+    <p class="muted small">Thresholds are planning assumptions. Change them and every badge, the decision board and the copilot update immediately for your workspace.</p>
+    <div class="scroll"><table class="tbl">
+      <thead><tr><th>Rule</th><th>Direction</th><th class="num">Scale at</th><th class="num">Stop at</th><th class="num">Min sample</th><th>Live status by campaign</th><th></th></tr></thead>
+      <tbody>${ruleDefs.map((r) => `<tr>
+        <td><b>${esc(r.rule_id)}</b> ${esc(r.label)}</td><td>${r.direction === "higher_better" ? "higher is better" : "lower is better"}</td>
+        <td class="num">${esc(r.scale_at)}</td><td class="num">${esc(r.stop_at)}</td><td class="num">${esc(r.min_sample)}</td>
+        <td>${d.rules.filter((x) => x.rule_id === r.rule_id).map((x) => `<span class="rule r-${esc(x.status)}" title="${esc(x.campaign_name)}: value ${esc(x.value)} · sample ${esc(x.sample)}">${esc((x.campaign_name || "").split(" ").map((w) => w[0]).join(""))}</span>`).join(" ")}</td>
+        <td><button class="btn sm ghost" data-edit-rule="${esc(r.rule_id)}">Edit</button></td></tr>`).join("")}</tbody>
+    </table></div>
+  </div>
+  <div class="panel">
+    <div class="panel-h"><h2>Settings and constraints</h2></div>
+    <div class="scroll"><table class="tbl">
+      <thead><tr><th>Setting</th><th>Value</th><th>Provenance</th><th>Note</th><th></th></tr></thead>
+      <tbody>${settings.map((s) => `<tr>
+        <td><b>${esc(s.label)}</b><div class="muted small">${esc(s.key)}</div></td>
+        <td>${esc(typeof s.value === "object" ? JSON.stringify(s.value) : s.unit === "INR" ? inr(s.value) : s.value)} ${esc(s.unit && s.unit !== "INR" ? s.unit : "")}${s.overridden ? " " + badge("edited", "assume") : ""}</td>
+        <td>${badge(s.provenance, s.provenance === "DATASET" ? "good" : s.provenance === "SIMULATED" ? "sim" : "assume")}</td><td class="muted small">${esc(s.note ?? "")}</td>
+        <td>${s.provenance === "DATASET" ? "" : `<button class="btn sm ghost" data-edit-setting="${esc(s.key)}">Edit</button>`}</td></tr>`).join("")}</tbody>
+    </table></div>
+  </div>`;
+}
+
+// ---------------- Activity ----------------
+function activity(d) {
+  const label = (a) => ({ edit_deal: "Edited deal", add_opportunity: "Added opportunity", add_brand: "Added brand", add_opportunity_version: "Opportunity stage set", create_or_override_campaign: "Campaign changed", update_campaign: "Campaign changed", set_invoice_terms: "Payment terms changed", set_setting: "Setting changed", set_rule: "Rule changed", create_task: "Task created", update_task: "Task updated", undo: "Undo", reset: "Workspace reset" }[a.action] || a.action);
+  const detail = (a) => {
+    const x = a.after || {};
+    if (a.entity === "ws_opportunity_history") return `${x.opportunity_id}: ${stageLabel(x.stage)} · proposed ${inr(x.proposed_value_inr)} · confirmed ${inr(x.confirmed_value_inr)} · effective ${dateLabel(x.effective_at)}`;
+    if (a.entity === "tasks") return `${x.title ?? ""} (${x.status ?? ""})`;
+    if (a.entity === "ws_campaigns") return `${x.campaign_id}: status ${x.status ?? ""}${x.weekly_hours ? `, ${x.weekly_hours} h/week` : ""}`;
+    if (a.entity === "ws_settings") return `${x.key} = ${JSON.stringify(x.value)}`;
+    if (a.entity === "ws_rules") return `${x.rule_id}: scale ${x.scale_at ?? "–"}, stop ${x.stop_at ?? "–"}, min ${x.min_sample ?? "–"}`;
+    if (a.entity === "ws_invoice_terms") return `${x.opportunity_id}: advance ${x.advance_pct ?? "–"}%, terms ${x.terms_days ?? "–"} d, onboarding ${x.onboarding_days ?? "–"} d`;
+    return a.entity_id ?? "";
+  };
+  return `
+  <div class="panel">
+    <div class="panel-h"><h2>Activity and undo</h2></div>
+    <p class="muted small">Every change in your workspace is logged with before/after values. Copilot actions show "copilot+user" because a person approved them.</p>
+    ${d.audit.length ? `<ul class="log">${d.audit.map((a) => `<li class="${a.undone ? "undone" : ""}">
+      <div><b>${esc(label(a))}</b> <span class="muted small">by ${esc(a.actor)} · ${esc(dateTime(a.at))}</span><div class="small">${esc(detail(a))}</div></div>
+      ${a.undone ? badge("undone", "neutral") : ["undo", "reset"].includes(a.action) ? "" : `<button class="btn sm ghost" data-undo="${esc(a.id)}">Undo</button>`}</li>`).join("")}</ul>` : `<p class="muted">No changes yet. Edit a deal, a campaign or a rule, or approve a copilot proposal.</p>`}
+  </div>`;
+}
+
+// ---------------- About ----------------
+function about() {
+  return `
+  <div class="panel prose">
+    <h2>How the Growth Center works</h2>
+    <p><b>Goal.</b> Maximise sponsorship <b>cash collected before the festival opens</b> (12 Apr 2025, 10:00 IST). Confirmed value is not cash; in-kind support is ₹0 cash.</p>
+    <p><b>Time travel.</b> Pick any date from 15 Jan to 20 Apr 2025. Every number is a snapshot at the end of that day (IST): the latest version of each record, with nothing from later dates leaking in. Import-retry duplicates are removed.</p>
+    <p><b>Your workspace.</b> The original dataset is read-only. Your edits (deals, campaigns, terms, rules, settings, tasks) live in a private workspace for this browser (<code>${esc(state.ws)}</code>). Use <i>Copy link</i> to continue elsewhere and <i>Reset</i> to start over.</p>
+    <p><b>Provenance.</b> ${badge("DATASET", "good")} computed from the workbook. ${sim()} payment timing and team hours (the workbook has no receipts or spend). ${assumption()} editable planning thresholds and targets.</p>
+    <p><b>Copilot.</b> An orchestrator routes each question to up to three agents: the <b>Growth Analyst</b> (funnel, comparisons, what changed), the <b>Collections Agent</b> (cash ledger, at-risk deals, Monte Carlo forecast) and the <b>Execution Agent</b> (rules, what-ifs, backtests, proposed tasks). Agents can only use tools that run SQL against your workspace; a number checker verifies every number in the answer against tool output, and changes are only applied after you approve them.</p>
+    <p class="muted small">Built for the RISA Labs Growth APM assignment by Ameet Kumar Badhei. Data: fictional CampusFest 2025 sponsor dataset.</p>
+  </div>`;
+}
+
+// ---------------- modal + events ----------------
+export function modal(title, bodyHtml, onSubmit, submitLabel = "Save") {
+  const root = $("#modal");
+  root.innerHTML = `<div class="modal-bg"></div><form class="modal-box" novalidate><h2>${esc(title)}</h2><div class="form">${bodyHtml}</div><div class="modal-err"></div><div class="modal-a"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn primary" type="submit">${esc(submitLabel)}</button></div></form>`;
+  root.hidden = false;
+  const form = root.querySelector("form");
+  const close = () => { root.hidden = true; root.innerHTML = ""; };
+  root.querySelector(".modal-bg").onclick = close;
+  root.querySelector("[data-close]").onclick = close;
+  form.querySelector("input:not([disabled]),select")?.focus();
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    if (!form.checkValidity()) { form.reportValidity(); return; }
+    const vals = Object.fromEntries(new FormData(form).entries());
+    const btn = form.querySelector("[type=submit]"); btn.disabled = true;
+    try { await onSubmit(vals); close(); }
+    catch (err) { form.querySelector(".modal-err").textContent = err.message; btn.disabled = false; }
+  };
+}
+function confirmDialog(title, text, onOk) { modal(title, `<p>${esc(text)}</p>`, onOk, "Confirm"); }
+const numOrNull = (v) => (v === "" || v === undefined ? null : Number(v));
+
+function bindEvents() {
+  $("#tabs").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-tab]"); if (!b) return;
+    state.tab = b.dataset.tab; location.hash = state.tab; render(); window.scrollTo({ top: 0 });
+  });
+  $("#main").addEventListener("click", async (e) => {
+    const t = e.target.closest("button"); if (!t) return;
+    const d = state.data;
+    if (t.dataset.goto) { state.tab = t.dataset.goto; location.hash = state.tab; render(); return; }
+    if (t.id === "add-campaign") return modal("Plan a new campaign", campaignForm(null), (v) => mutate("upsert_campaign", { fields: { ...v, weekly_hours: numOrNull(v.weekly_hours) } }, "Campaign added"));
+    if (t.dataset.editCampaign) {
+      const c = d.campaigns.find((x) => x.campaign_id === t.dataset.editCampaign);
+      return modal(`Edit ${c.campaign_name}`, campaignForm(c), (v) => mutate("upsert_campaign", { campaign_id: c.campaign_id, fields: { status: v.status, owner_id: v.owner_id, weekly_hours: numOrNull(v.weekly_hours), objective: v.objective || undefined, ...(c.is_new ? { campaign_name: v.campaign_name, channel_group: v.channel_group } : {}) } }, "Campaign updated"));
+    }
+    if (t.id === "add-opp") return modal("Add opportunity", newOppForm(), (v) => mutate("add_opportunity", { ...v, proposed_value_inr: numOrNull(v.proposed_value_inr), confirmed_value_inr: numOrNull(v.confirmed_value_inr) }, "Opportunity added"));
+    if (t.dataset.editDeal) {
+      const o = d.opportunities.find((x) => x.opportunity_id === t.dataset.editDeal);
+      return modal(`Update ${o.brand_name}`, dealForm(o), (v) => mutate("edit_deal", { opportunity_id: o.opportunity_id, stage: v.stage, proposed_value_inr: numOrNull(v.proposed_value_inr), confirmed_value_inr: numOrNull(v.confirmed_value_inr), owner_id: v.owner_id, effective_date: v.effective_date, note: v.note }, "Deal updated"));
+    }
+    if (t.dataset.editTerms) {
+      const r = d.cash.find((x) => x.opportunity_id === t.dataset.editTerms);
+      return modal(`Payment terms: ${r.brand_name}`, `${sim()}
+        <label>Advance on signing (%)<input name="advance_pct" type="number" min="0" max="100" step="5" value="${esc(r.advance_pct)}"></label>
+        <label>Payment terms after onboarding (days)<input name="terms_days" type="number" min="0" max="120" value="${esc(r.terms_days)}"></label>
+        <label>Vendor onboarding (days)<input name="onboarding_days" type="number" min="0" max="60" value="${esc(r.onboarding_days)}"></label>`,
+        (v) => mutate("set_terms", { opportunity_id: r.opportunity_id, advance_pct: numOrNull(v.advance_pct), terms_days: numOrNull(v.terms_days), onboarding_days: numOrNull(v.onboarding_days) }, "Terms updated"));
+    }
+    if (t.id === "run-forecast") {
+      state.forecastBusy = true; render();
+      try { state.forecast = await api.forecast(state.ws, state.asOf); } catch (err) { toast(err.message, "err"); }
+      state.forecastBusy = false; render(); return;
+    }
+    if (t.id === "add-task") return modal("New task", taskForm(null), (v) => mutate("task_upsert", { fields: { ...v, campaign_id: v.campaign_id || null, opportunity_id: v.opportunity_id || null } }, "Task created"));
+    if (t.dataset.taskEdit) {
+      const task = d.tasks.find((x) => x.task_id === t.dataset.taskEdit);
+      return modal("Edit task", taskForm(task), (v) => mutate("task_upsert", { task_id: task.task_id, fields: { ...v, campaign_id: v.campaign_id || null, opportunity_id: v.opportunity_id || null } }, "Task updated"));
+    }
+    if (t.dataset.taskMove) return mutate("task_upsert", { task_id: t.dataset.taskMove, fields: { status: t.dataset.to } }, "Task moved");
+    if (t.dataset.taskDel) return mutate("task_upsert", { task_id: t.dataset.taskDel, fields: { deleted: true } }, "Task deleted (undo in Activity)");
+    if (t.dataset.editRule) {
+      const r = d.rules.find((x) => x.rule_id === t.dataset.editRule);
+      return modal(`Edit rule ${r.rule_id}`, `<p class="small">${esc(r.label)} · ${r.direction === "higher_better" ? "higher is better" : "lower is better"} ${assumption()}</p>
+        <label>Scale at<input name="scale_at" type="number" step="any" value="${esc(r.scale_at)}"></label>
+        <label>Stop at<input name="stop_at" type="number" step="any" value="${esc(r.stop_at)}"></label>
+        <label>Minimum sample<input name="min_sample" type="number" min="0" step="1" value="${esc(r.min_sample)}"></label>`,
+        (v) => mutate("set_rule", { rule_id: r.rule_id, scale_at: numOrNull(v.scale_at), stop_at: numOrNull(v.stop_at), min_sample: numOrNull(v.min_sample) }, "Rule updated"));
+    }
+    if (t.dataset.editSetting) {
+      const s = d.settings.find((x) => x.key === t.dataset.editSetting);
+      const isObj = typeof s.value === "object";
+      return modal(`Edit: ${s.label}`, `<p class="small muted">${esc(s.note ?? "")} · default ${esc(JSON.stringify(s.default))}</p>
+        <label>Value ${isObj ? "(JSON)" : s.unit ? `(${esc(s.unit)})` : ""}${isObj ? `<textarea name="value" rows="3">${esc(JSON.stringify(s.value))}</textarea>` : `<input name="value" ${typeof s.value === "number" ? 'type="number" step="any" min="0"' : ""} value="${esc(s.value)}">`}</label>`,
+        (v) => { let val; try { val = isObj ? JSON.parse(v.value) : typeof s.value === "number" ? Number(v.value) : v.value; } catch { throw new Error("Value must be valid JSON"); } return mutate("set_setting", { key: s.key, value: val }, "Setting updated"); });
+    }
+    if (t.dataset.undo) return mutate("undo", { audit_id: Number(t.dataset.undo) }, "Change undone");
+  });
+  $("#main").addEventListener("input", (e) => {
+    const map = { "f-q": "q", "f-stage": "stage", "f-campaign": "campaign", "f-owner": "owner" };
+    if (map[e.target.id] !== undefined) {
+      state.dealFilter[map[e.target.id]] = e.target.value;
+      const pos = e.target.selectionStart;
+      render();
+      const el = document.getElementById(e.target.id);
+      if (el) { el.focus(); if (el.setSelectionRange && pos !== null) el.setSelectionRange(pos, pos); }
+    }
+  });
+  window.addEventListener("hashchange", () => {
+    const h = location.hash.replace("#", "");
+    if (TABS.some(([k]) => k === h) && h !== state.tab) { state.tab = h; render(); }
+  });
+}
+
+// ---------------- boot ----------------
+if (window.innerWidth < 1100) document.body.classList.remove("chat-open");
+initHeader();
+bindEvents();
+initChat();
+render();
+load();

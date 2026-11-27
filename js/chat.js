@@ -1,0 +1,164 @@
+// Embedded Growth Copilot: conversation, evidence, verification, proposals (Approve / Edit / Reject / Undo).
+import { api } from "./api.js";
+import { esc, inr, dateLabel, badge, stageLabel } from "./format.js";
+import { state, mutate, toast } from "./app.js";
+
+const SUGGEST = [
+  "As of 15 March, are we on track?",
+  "Why are we behind, and what should we do?",
+  "Which signed deals may pay after the fest?",
+  "What is the probability we hit the base cash target?",
+  "Backtest our rules: were 1 March signals right by 20 April?",
+  "How much cash have we actually received in the bank?",
+];
+
+let msgs = [];
+let busy = false;
+
+function key() { return `sponsoros.gc.chat.${state.ws}`; }
+function save() { try { localStorage.setItem(key(), JSON.stringify(msgs.slice(-30))); } catch { /* ignore */ } }
+
+export function initChat(reset = false) {
+  if (reset) msgs = [];
+  else { try { msgs = JSON.parse(localStorage.getItem(key()) || "[]"); } catch { msgs = []; } }
+  const panel = document.querySelector("#chat");
+  panel.querySelector("form").onsubmit = (e) => { e.preventDefault(); const inp = panel.querySelector("textarea"); send(inp.value); inp.value = ""; };
+  panel.querySelector("textarea").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); panel.querySelector("form").requestSubmit(); } };
+  panel.querySelector("#chat-clear").onclick = () => { msgs = []; save(); renderChat(); };
+  document.querySelector("#chat-toggle").onclick = () => document.body.classList.toggle("chat-open");
+  panel.addEventListener("click", onClick);
+  renderChat();
+}
+
+async function send(text) {
+  text = String(text || "").trim();
+  if (!text || busy) return;
+  const history = msgs.filter((m) => !m.pending && !m.error).slice(-6).map((m) => ({ role: m.role, text: m.role === "user" ? m.text : m.resp?.answer ?? "", as_of: m.as_of }));
+  msgs.push({ role: "user", text, as_of: state.asOf });
+  const pending = { role: "assistant", pending: true, as_of: state.asOf, started: Date.now() };
+  msgs.push(pending);
+  busy = true; renderChat(); tick();
+  try {
+    const resp = await api.chat(state.ws, state.asOf, text, history);
+    Object.assign(pending, { pending: false, resp });
+    if (resp.proposals?.length) toast(`${resp.proposals.length} proposal(s) ready for your approval`, "ok");
+  } catch (e) {
+    Object.assign(pending, { pending: false, error: e.message, retry: text });
+  } finally {
+    busy = false; save(); renderChat();
+  }
+}
+
+let timer;
+function tick() {
+  clearInterval(timer);
+  timer = setInterval(() => {
+    const el = document.querySelector("#chat .elapsed");
+    const p = msgs.find((m) => m.pending);
+    if (!el || !p) { clearInterval(timer); return; }
+    el.textContent = `${Math.round((Date.now() - p.started) / 1000)}s`;
+  }, 1000);
+}
+
+async function onClick(e) {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.ask) return send(b.dataset.ask);
+  if (b.dataset.retry) { msgs = msgs.filter((m) => m !== msgs[Number(b.dataset.idx)]); return send(b.dataset.retry); }
+  const pid = b.dataset.pid;
+  if (!pid) return;
+  const card = b.closest(".proposal");
+  const msg = msgs[Number(card.dataset.idx)];
+  const p = msg?.resp?.proposals?.find((x) => x.proposal_id === pid);
+  if (!p) return;
+  try {
+    if (b.dataset.act === "edit") {
+      card.querySelector(".p-edit").hidden = false; return;
+    }
+    if (b.dataset.act === "save-edit") {
+      const f = card.querySelector(".p-edit");
+      const payload = { ...p.payload };
+      for (const inp of f.querySelectorAll("[name]")) payload[inp.name] = inp.type === "number" ? (inp.value === "" ? null : Number(inp.value)) : inp.value;
+      await mutate("decide", { proposal_id: pid, decision: "approve", payload }, "Edited and approved");
+      p.status = "approved"; p.payload = payload;
+    } else {
+      const decision = b.dataset.act;
+      await mutate("decide", { proposal_id: pid, decision }, decision === "approve" ? "Approved and applied" : decision === "undo" ? "Undone" : "Rejected");
+      p.status = decision === "approve" ? "approved" : decision === "undo" ? "undone" : "rejected";
+    }
+    save(); renderChat();
+  } catch { /* toast already shown */ }
+}
+
+function proposalSummary(p) {
+  const x = p.payload || {};
+  const team = (id) => state.data?.team?.find((t) => t.owner_id === id)?.owner_name ?? id;
+  const camp = (id) => state.data?.campaigns?.find((c) => c.campaign_id === id)?.campaign_name ?? id;
+  if (p.kind === "create_task") return `<b>New task:</b> ${esc(x.title)}<div class="small muted">${esc(team(x.owner_id))} · due ${esc(dateLabel(x.due_on))} · ${esc(x.priority)}${x.campaign_id ? ` · ${esc(camp(x.campaign_id))}` : ""}${x.opportunity_id ? ` · ${esc(x.opportunity_id)}` : ""}</div>`;
+  if (p.kind === "update_deal") {
+    const b = x.before || {};
+    const ch = [];
+    if (x.stage && x.stage !== b.stage) ch.push(`stage ${stageLabel(b.stage)} → ${stageLabel(x.stage)}`);
+    if (x.proposed_value_inr !== null && x.proposed_value_inr !== undefined) ch.push(`proposed ${inr(b.proposed_value_inr)} → ${inr(x.proposed_value_inr)}`);
+    if (x.confirmed_value_inr !== null && x.confirmed_value_inr !== undefined) ch.push(`confirmed ${inr(b.confirmed_value_inr)} → ${inr(x.confirmed_value_inr)}`);
+    if (x.owner_id) ch.push(`owner → ${team(x.owner_id)}`);
+    return `<b>Update deal:</b> ${esc(b.brand_name ?? x.opportunity_id)} (${esc(x.opportunity_id)})<div class="small muted">${esc(ch.join(" · ") || "no field changes")} · effective ${esc(dateLabel(x.effective_date))}</div>`;
+  }
+  if (p.kind === "update_campaign") return `<b>${x.campaign_id ? "Change campaign" : "New campaign"}:</b> ${esc(x.campaign_id ? camp(x.campaign_id) : x.fields?.campaign_name)}<div class="small muted">${esc(Object.entries(x.fields || {}).map(([k, v]) => `${k}: ${k === "owner_id" ? team(v) : v}`).join(" · "))}</div>`;
+  if (p.kind === "update_rule") return `<b>Change rule ${esc(x.rule_id)}:</b><div class="small muted">scale ${esc(x.scale_at ?? "same")} · stop ${esc(x.stop_at ?? "same")} · min sample ${esc(x.min_sample ?? "same")}</div>`;
+  return esc(p.kind);
+}
+
+function editFields(p) {
+  const x = p.payload || {};
+  if (p.kind === "create_task") return `<input name="title" value="${esc(x.title)}"><select name="owner_id">${(state.data?.team || []).map((t) => `<option value="${esc(t.owner_id)}" ${t.owner_id === x.owner_id ? "selected" : ""}>${esc(t.owner_name)}</option>`).join("")}</select><input name="due_on" type="date" value="${esc(x.due_on)}">`;
+  if (p.kind === "update_deal") return `<input name="confirmed_value_inr" type="number" placeholder="confirmed value" value="${esc(x.confirmed_value_inr ?? "")}"><input name="proposed_value_inr" type="number" placeholder="proposed value" value="${esc(x.proposed_value_inr ?? "")}">`;
+  if (p.kind === "update_rule") return `<input name="scale_at" type="number" step="any" value="${esc(x.scale_at ?? "")}"><input name="stop_at" type="number" step="any" value="${esc(x.stop_at ?? "")}">`;
+  return `<p class="small muted">Edit not available for this proposal type; approve or reject.</p>`;
+}
+
+function answerCard(m, idx) {
+  if (m.pending) return `<div class="msg bot"><div class="thinking"><span class="spin"></span> Agents working… <span class="elapsed">0s</span><div class="small muted">Routing → tools (SQL on your workspace) → number check</div></div></div>`;
+  if (m.error) return `<div class="msg bot err">Couldn't get an answer: ${esc(m.error)} <button class="btn sm ghost" data-retry="${esc(m.retry)}" data-idx="${idx}">Retry</button></div>`;
+  const r = m.resp || {};
+  const v = r.verification || {};
+  const vb = v.status === "verified" ? badge(`✓ ${v.verified}/${v.checked} numbers verified`, "good", "Every number in this answer was found in tool output")
+    : v.status === "unverified" ? badge(`⚠ unverified: ${(v.unverified || []).join(", ")}`, "bad", "These numbers could not be traced to tool output")
+    : badge("no numbers", "neutral");
+  const props = (r.proposals || []).map((p) => `
+    <div class="proposal" data-idx="${idx}">
+      <div>${proposalSummary(p)}</div>
+      ${p.rationale ? `<div class="small">${esc(p.rationale)}</div>` : ""}
+      <div class="p-edit" hidden>${editFields(p)}<button class="btn sm primary" data-pid="${esc(p.proposal_id)}" data-act="save-edit">Save & approve</button></div>
+      <div class="p-a">${p.status === "proposed" || !p.status ? `
+        <button class="btn sm primary" data-pid="${esc(p.proposal_id)}" data-act="approve">Approve</button>
+        <button class="btn sm" data-pid="${esc(p.proposal_id)}" data-act="edit">Edit</button>
+        <button class="btn sm ghost" data-pid="${esc(p.proposal_id)}" data-act="reject">Reject</button>` :
+        `${badge(p.status, p.status === "approved" ? "good" : "neutral")}${p.status === "approved" ? ` <button class="btn sm ghost" data-pid="${esc(p.proposal_id)}" data-act="undo">Undo</button>` : ""}`}</div>
+    </div>`).join("");
+  const ev = (r.evidence || []).map((e) => `<li>${esc(e.claim)}: <b>${esc(e.value)}</b>${e.n ? ` <span class="muted">(n=${esc(e.n)})</span>` : ""} <span class="muted small">· ${esc(e.source_tool)}</span></li>`).join("");
+  const as = (r.assumptions || []).map((a) => `<li>${badge(a.type || "ASSUMPTION", (a.type || "").toUpperCase() === "SIMULATED" ? "sim" : "assume")} ${esc(a.text)}</li>`).join("");
+  const gaps = (r.gaps || []).map((g) => `<li>${esc(g)}</li>`).join("");
+  const trace = (r.trace || []).map((t) => `<li><code>${esc(t.agent)} → ${esc(t.tool)}</code> <span class="muted small">${esc(t.ms)} ms${t.ok ? "" : " · failed: " + esc(t.error)}</span><div class="small mono">${esc(JSON.stringify(t.args))}</div></li>`).join("");
+  return `<div class="msg bot">
+    <div class="meta">${(r.agents || []).map((a) => badge(a, "agent")).join(" ")} ${r.refusal_type ? badge(r.refusal_type.replace(/_/g, " "), "bad", "The copilot is telling you what the data cannot support") : ""} ${vb}</div>
+    <div class="answer">${esc(r.answer || "").replace(/\n/g, "<br>")}</div>
+    ${props}
+    ${ev ? `<details><summary>Evidence (${(r.evidence || []).length})</summary><ul class="small">${ev}</ul></details>` : ""}
+    ${as ? `<details><summary>Assumptions</summary><ul class="small plain">${as}</ul></details>` : ""}
+    ${gaps ? `<details open><summary>What the data cannot tell us</summary><ul class="small">${gaps}</ul></details>` : ""}
+    ${trace ? `<details><summary>Show work (${(r.trace || []).length} tool calls${r.ms ? `, ${(r.ms / 1000).toFixed(1)}s` : ""})</summary><ul class="small trace">${trace}</ul><p class="small muted">Model: ${esc(r.model || "–")} · as of ${esc(r.as_of || m.as_of)}</p></details>` : ""}
+    ${(r.follow_ups || []).length ? `<div class="chips">${r.follow_ups.map((f) => `<button class="chip" data-ask="${esc(f)}">${esc(f)}</button>`).join("")}</div>` : ""}
+  </div>`;
+}
+
+export function renderChat() {
+  const box = document.querySelector("#chat-msgs");
+  if (!box) return;
+  const empty = !msgs.length;
+  box.innerHTML = empty
+    ? `<div class="chat-empty"><p><b>Ask about the sponsorship campaign.</b> Answers use live data from your workspace as of the selected date, show their evidence, and say when the data cannot answer.</p><div class="chips">${SUGGEST.map((s) => `<button class="chip" data-ask="${esc(s)}">${esc(s)}</button>`).join("")}</div></div>`
+    : msgs.map((m, i) => (m.role === "user" ? `<div class="msg user"><span class="muted small">${esc(dateLabel(m.as_of))}</span> ${esc(m.text)}</div>` : answerCard(m, i))).join("");
+  document.querySelector("#chat-asof").textContent = `as of ${dateLabel(state.asOf)} 2025`;
+  document.querySelector("#chat textarea").disabled = busy;
+  box.scrollTop = box.scrollHeight;
+}

@@ -1,0 +1,21 @@
+name: Keep backend awake + data integrity check
+
+# Free Supabase projects pause after ~7 days without traffic. This job runs daily on
+# GitHub's servers (not anyone's laptop): it wakes the API and checks golden numbers.
+on:
+  schedule:
+    - cron: "17 3 * * *"   # every day 03:17 UTC (08:47 IST)
+  workflow_dispatch: {}
+
+jobs:
+  ping-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Health check
+        run: curl -fsS https://vcuiutyfuuwgubfyvtjo.supabase.co/functions/v1/growth-center | tee health.json
+      - name: Golden snapshot (15 Mar 2025 must be 17 deals, Rs 15,05,000, 55 qualified)
+        run: |
+          curl -fsS -X POST https://vcuiutyfuuwgubfyvtjo.supabase.co/functions/v1/growth-center \
+            -H 'Content-Type: application/json' \
+            -d '{"action":"bootstrap","ws":"ci-golden-check","as_of":"2025-03-15"}' > snap.json
+          jq -e '.kpis.confirmed_deals == 17 and .kpis.confirmed_value == 1505000 and .kpis.qualified_brands == 55 and .kpis.outreach_sent == 243' snap.json
