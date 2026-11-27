@@ -21,10 +21,74 @@ A sponsorship command center for a college fest team. It answers three questions
 
 These map directly to RISA's own motion (lead, demo, proposal, contract, payment), where long procurement and payment terms decide when revenue is real.
 
+## 2b. Slide 1 model: how high can we aim? (Bengaluru 2027)
+
+The forward plan is modelled separately from the 2025 history and calibrated on it. Selling runs 8 weeks from 27 Nov 2026, the fest opens 15 Feb 2027, and the team is 9 people (6 growth execs, 2 deal and payment ops, 1 lead, 15 h/week each; 720 growth hours). The goal is cash collected before opening, excluding in-kind and post-fest receipts. Code: [`backend/model/slide1_model.py`](backend/model/slide1_model.py) (Python, 10,000 runs) and the same model live in the app's **2027 plan** tab ([`js/plan2027.js`](js/plan2027.js), matches Python within 1%).
+
+**Inputs.** STRATEGY means the team's proposed inputs, DATASET is calibrated on the 2025 workbook, ASSUMPTION is a modelling choice.
+
+| Segment | Prospects base / stretch | Package (model input) | Proposed terms | Onboarding |
+|---|---|---|---|---|
+| GCCs / Tech hiring | 100 / 125 | ₹4.5L (stretch ₹5L) | 50% advance, Net 15 | 10-20 business days |
+| Startups / D2C | 150 / 185 | ₹2L | 50% advance, Net 15 | 3-7 |
+| Local businesses | 120 / 150 | ₹35k | 100% prepaid | 0-3 |
+| VC / Portfolio | 30 / 40 | ₹4L | 50% advance, Net 15 | 5-10 |
+| National brands | opportunistic, excluded from the core forecast | ₹7.5L | | 15-30 |
+
+Calibration (DATASET unless tagged): brand to win in season was warm 17 of 27, inbound 7 of 17, cold 0 of 148, with Beta(1,1) planning rates of 62%, 42% and 0.67%. Effort per brand worked all-in: cold 2.9 h, warm 6.1 h, inbound 5.6 h (activity split from the data, scaled to 15 h/week, ASSUMPTION). Warm intros ran at 0.59 per person-week and inbound at 1.5 leads per week. Median first touch to signed was 16 days, scaled by segment (GCC x2, VC x1.5, D2C x1.25, local x0.6; ASSUMPTION). Bigger tickets close less often: rate x (₹93k / package)^0.3 (ASSUMPTION). The year-end slowdown runs at half pace (ASSUMPTION). Current payment behaviour uses the simulated 2025 mix (advance 0/50/100% for 50/35/15% of deals, terms 0-45 days, 30% late by 1-10 days).
+
+**Cold metrics answer different questions.** The resolved win rate was 1 of 5 on 15 Mar and 0 of 7 at the end (Cobalt withdrew). Opportunity conversion is 0 of 33 (26 never resolved). Brand conversion is 0 of 148. The model uses brand conversion because the plan counts prospects.
+
+**Results (P50, 10,000 runs):**
+
+| | Base case | Stretch case |
+|---|---|---|
+| Cash collected before opening | **₹17.3L** (P10 ₹9.5L, P90 ₹27.3L) | **₹41.9L** (P10 ₹27.8L, P90 ₹58.5L) |
+| Wins / signed value | 20 / ₹36.8L | 32 / ₹61.6L |
+| Share of signed value collected before opening | 48% | 68% |
+| Prospects that 720 growth hours can work | 140 of 400 | 157 of 500 |
+| P(≥ ₹28L) / P(≥ ₹42L) | 9% / 0% | 90% / 50% |
+
+App targets: **base ₹17L, stretch ₹42L** (rounded P50s).
+
+Base to stretch, with levers added in order (P50):
+
+| Step | P50 change |
+|---|---|
+| Base case | ₹17.3L |
+| + Stretch volumes (500) and 50% higher outreach productivity | +₹0.2L |
+| + Warm-intro supply x1.8 (alumni, VC and creator network program) | +₹10.9L |
+| + Higher-value GCC package (₹5L) | +₹0.4L |
+| + 50% advance and Net 15 (local prepaid) | +₹8.2L |
+| + Vendor documents collected at signing | +₹4.8L |
+
+**What this means.** The earlier ₹34.8L / 18 wins base for signed value holds up (₹36.8L / 20 wins). The earlier ₹28L cash base does not: on current payment behaviour only about half the signed value lands before 15 Feb, so ₹28L sits near the base case's P90. The earlier ₹42L stretch is reachable (P50 ₹41.9L), but only through named levers: warm-intro supply and payment terms carry the uplift. Extra cold volume adds almost nothing at the historical cold conversion, and hours, not prospects, are the binding constraint.
+
+Latest signing dates for the full amount to land before opening (worst-case onboarding):
+
+| Segment | Current terms | With levers |
+|---|---|---|
+| GCCs / Tech | 17 Dec | 15 Jan |
+| Startups / D2C | 4 Jan | 24 Jan |
+| VC / Portfolio | 31 Dec | 22 Jan |
+| Local businesses | 9 Jan | 13 Feb |
+
+Sensitivity on the P50:
+
+| Change | Base | Stretch |
+|---|---|---|
+| Warm intros ±30% | ₹13.2L / ₹21.7L | ₹31.3L / ₹52.6L |
+| No ticket-size penalty / elasticity 0.5 | ₹23.4L / ₹14.4L | ₹58.3L / ₹34.3L |
+| 20 h/week instead of 15 | ₹17.7L | ₹42.5L |
+| Cold converts 3% / 8% of brands | ₹19.4L / ₹23.2L | ₹45.1L / ₹50.4L |
+
+The test that matters most for Slide 3 is whether warm-intro supply reaches about 1 per person per week by week 3; the second is the advance share on signed GCC and D2C deals.
+
 ## 3. Using the app (2 minute tour)
 
 | Where | What to try |
 |---|---|
+| 2027 plan | The Bengaluru Slide 1 model, live: base vs stretch, the five levers, the base-to-stretch waterfall, segment table with latest signing dates, and assumptions you can change (hours, warm-intro rate, ticket-size penalty, cold conversion). |
 | Header date picker / slider | Move from 28 Feb to 15 Mar to 20 Apr. Every tab recomputes as of that day (end of day IST). |
 | Overview | Headline progress vs the plan, cash before fest (SIMULATED), cash at risk, **This week's moves** (top cash actions ranked by ₹ at stake, each with a one-click task), weekly trend, channel mix. |
 | Campaigns | Per-campaign funnel and rule status (Scale / Change / Stop). Add or edit a campaign. |
@@ -118,7 +182,7 @@ Purple **SIMULATED** and amber **ASSUMPTION** badges mark every number that is n
 | Late payments | 30% arrive 1-10 days late | SIMULATED |
 | Team capacity | 60 h/week (4 people x 15 h) | ASSUMPTION |
 | Minutes per action | email 20, LinkedIn 25, intro/inbound 45, reply 10, meeting 90 | ASSUMPTION |
-| Cash target | base ₹30L, stretch ₹45L | ASSUMPTION placeholder until replaced by the Slide 1 base case |
+| Cash target | base ₹17L, stretch ₹42L | MODEL: rounded P50s of the 2027 plan's base and stretch cases (Section 2b) |
 
 Result at 20 Apr: ₹12.575L of signed cash would land before the fest and ₹7.425L after it. The point is the mechanism: **terms and onboarding time decide cash, so the copilot pushes for advances and early invoicing on late-paying deals.**
 
@@ -165,7 +229,7 @@ Small samples are flagged (Wilson intervals, Beta shrinkage) instead of triggeri
 
 The channel model is much better at mid-season (15 Mar), when most open deals were cold. On 1 Mar it is too pessimistic and its band is too narrow, because cold had almost no resolved deals yet. We show both rather than hide the miss.
 
-**Cash levers (15 Mar, SIMULATED).** Today's policy gives P50 ₹13.9L before the fest. Requiring a 50% advance adds about ₹2.0L, capping terms at 15 days about ₹2.6L, and collecting vendor documents at signing about ₹1.3L. All three together, applied to signed deals too, give about ₹18.5L. So a realistic cash target is in the high teens of lakhs. The ₹30L placeholder is out of reach on this pipeline (0% probability), which is itself a Slide 1 insight.
+**Cash levers (15 Mar, SIMULATED).** Today's policy gives P50 ₹13.9L before the fest. Requiring a 50% advance adds about ₹2.0L, capping terms at 15 days about ₹2.6L, and collecting vendor documents at signing about ₹1.3L. All three together, applied to signed deals too, give about ₹18.5L. So a realistic cash target is in the high teens of lakhs. A ₹30L bar was out of reach on the 2025 pipeline (0% probability).
 
 ## 9. Testing
 
@@ -225,7 +289,7 @@ Every tab checked at several dates with no console errors; deal edit and undo th
 - **Gemini free tier** is rate-limited per model. Four models with failover and a cache absorb bursts (8/8 in testing), but a very heavy burst can still queue for 20-30 s. Enabling billing on the key removes this.
 - **Security advisor warnings** about function search_path are left as is on purpose: the `gc` schema is not exposed through the public API (only the server-side function reaches it), and pinning search_path on the SQL set-returning functions would stop Postgres from inlining them and slow every dashboard load.
 - **No login.** Workspaces are isolated by an unguessable id, fine for a demo, not for production.
-- The cash target defaults (₹30L base / ₹45L stretch) are placeholders to be replaced by the Slide 1 model.
+- The 2027 plan's prospect volumes, prices, staffing and payment terms are proposed strategy inputs, not verified lists or industry averages; conversion and effort are calibrated on one historical season (small samples, Beta priors).
 
 ## 13. Tools used
 
