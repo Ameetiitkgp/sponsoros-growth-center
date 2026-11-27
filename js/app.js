@@ -360,7 +360,7 @@ function p27review(L, rf) {
   const early = L.experiments.filter((e) => e.status === "insufficient");
   const tested = L.experiments.map((e) => e.name).join(", ") + ".";
   const learned = live.length
-    ? live.map((e) => `${e.name}: observed ${e.fmt(e.raw)}, learned ${e.fmt(e.learned)} vs plan ${e.fmt(e.plan)} (${e.status === "scale" ? "on or above plan" : e.status === "stop" ? "well below plan" : "below plan"})`).join("; ") + "." + (early.length ? ` Too early to judge: ${early.map((e) => e.name).join(", ")}.` : "")
+    ? live.map((e) => `${e.name}: observed ${e.fmt(e.raw)}, learned ${e.fmt(e.learned)} vs plan ${e.fmt(e.plan)} (${e.status === "scale" ? "at or above the scale threshold" : e.status === "stop" ? "below the stop threshold" : "between stop and scale thresholds"})`).join("; ") + "." + (early.length ? ` Too early to judge: ${early.map((e) => e.name).join(", ")}.` : "")
     : "Not enough data yet for any experiment; keep logging.";
   const forecast = rf ? `Re-forecast ${lakh(Math.round(rf.learned))} vs plan ${lakh(Math.round(rf.plan))} (${rf.delta >= 0 ? "+" : ""}${lakh(Math.round(rf.delta))}). Biggest driver: ${[...rf.drivers].sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))[0]?.label ?? "none"}.` : "No re-forecast yet.";
   const next = L.experiments.filter((e) => e.status !== "scale" || e.id === "E1").map((e) => e.action[e.status]).slice(0, 4);
