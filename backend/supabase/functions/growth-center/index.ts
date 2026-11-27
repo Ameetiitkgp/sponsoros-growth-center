@@ -1,7 +1,7 @@
 // SponsorOS Growth Center API (Supabase Edge Function).
 // One endpoint, JSON body {action, ws, ...}. The browser never sees database credentials or the LLM key.
 import { checkDate, checkWs, num, readOnly, sql, UserError } from "./db.ts";
-import { chat, Emit } from "./agents.ts";
+import { chat, distillLesson, Emit, judge } from "./agents.ts";
 import { forecastBacktest, forecastCash, Levers, planLevers } from "./forecast.ts";
 
 const CORS = {
@@ -28,7 +28,7 @@ async function sha(text: string) {
   return Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, "0")).join("");
 }
 async function cacheKey(ws: string, asOf: string, msg: string, history: Row[]) {
-  const [v] = await sql`select gc.ws_version(${ws}) v`;
+  const [v] = await sql`select gc.ws_version(${ws}) || ':' || md5(array_to_string(gc.active_lessons(${ws}), '|')) v`;
   const norm = msg.toLowerCase().replace(/\s+/g, " ").replace(/[?.!]+$/, "").trim();
   return await sha(JSON.stringify([ws, v.v, asOf, norm, history.slice(-2).map((h) => [h.role, String(h.text).slice(0, 400)])]));
 }
@@ -105,6 +105,28 @@ async function mutate(ws: string, op: string, a: Row) {
       const [r] = await sql`select gc.cmd_task_upsert(${ws}, ${s(a.task_id, 40)}::uuid, ${sql.json(f)}, 'user') r`;
       return r.r;
     }
+    case "feedback": {
+      const rating = Number(a.rating) === 1 ? 1 : Number(a.rating) === -1 ? -1 : 0;
+      if (!rating) throw new UserError("rating must be 1 or -1");
+      const asOf = a.as_of ? checkDate(a.as_of) : null;
+      const meta = { agents: Array.isArray(a.agents) ? a.agents.slice(0, 3) : [], verification: a.verification ?? null, model: s(a.model, 60), cached: !!a.cached };
+      const [r] = await sql`select gc.cmd_feedback(${ws}, ${s(a.question, 2000)}, ${s(a.answer, 4000)}, ${asOf}::date, ${rating}, ${s(a.comment, 600)}, ${sql.json(meta)}) r`;
+      const out: Row = { ...(r.r as Row) };
+      if (rating === -1 && String(a.comment ?? "").trim().length >= 5) {
+        const lesson = await distillLesson(String(a.question ?? ""), String(a.answer ?? ""), String(a.comment));
+        if (lesson) { const [l] = await sql`select gc.cmd_lesson_add(${ws}, ${out.feedback_id}::bigint, ${lesson}) l`; out.lesson = l.l; }
+        else out.lesson = null;
+      }
+      return out;
+    }
+    case "lesson": {
+      const [r] = await sql`select gc.cmd_lesson_decide(${ws}, ${n(a.lesson_id)}::bigint, ${s(a.decision, 12)}) r`;
+      return r.r;
+    }
+    case "eval_delete": { const [r] = await sql`select gc.cmd_eval_delete(${ws}, ${n(a.eval_id)}::bigint) r`; return r.r; }
+    case "plan_actuals": { const [r] = await sql`select gc.cmd_plan_actuals(${ws}, ${sql.json(Array.isArray(a.rows) ? a.rows.slice(0, 32) : [])}) r`; return r.r; }
+    case "plan_actuals_clear": { const [r] = await sql`select gc.cmd_plan_actuals_clear(${ws}) r`; return r.r; }
+    case "plan_actuals_demo": { const [r] = await sql`select gc.cmd_plan_actuals_demo(${ws}) r`; return r.r; }
     case "undo": { const [r] = await sql`select gc.cmd_undo(${ws}, ${n(a.audit_id)}::bigint, 'user') r`; return r.r; }
     case "reset": { const [r] = await sql`select gc.cmd_reset(${ws}) r`; return r.r; }
     case "decide": {
@@ -121,7 +143,7 @@ Deno.serve(async (req) => {
   try {
     if (req.method === "GET") {
       const [r] = await sql`select count(*)::int as interactions from gc.interactions`;
-      return json({ ok: true, service: "sponsoros-growth-center", interactions: r.interactions, llm_configured: !!Deno.env.get("GEMINI_API_KEY"), version: "v5", time: new Date().toISOString() });
+      return json({ ok: true, service: "sponsoros-growth-center", interactions: r.interactions, llm_configured: !!Deno.env.get("GEMINI_API_KEY"), version: "v7", time: new Date().toISOString() });
     }
     if (req.method !== "POST") return json({ error: "Use POST" }, 405);
     const text = await req.text();
@@ -145,6 +167,22 @@ Deno.serve(async (req) => {
       if (a.apply_to_signed === true) lv.apply_to_signed = true;
       if (a.revive_stale === true) lv.revive_stale = true;
       return json(await planLevers(ws, checkDate(body.as_of), lv, Number(body.sims) || 2000));
+    }
+    if (action === "learning") { const [r] = await readOnly((tx) => tx`select gc.learning(${ws}) l`); return json(num(r.l)); }
+    if (action === "plan_actuals") { const [r] = await readOnly((tx) => tx`select gc.plan_actuals(${ws}) a`); return json(num(r.a)); }
+    if (action === "run_evals") {
+      rateLimit(ws, 20, 60000);
+      const evals = await sql`select id, question, as_of::text as_of, expect from gc.copilot_evals where ws = ${ws} order by id desc limit 6`;
+      const out: Row[] = [];
+      for (const e of evals as Row[]) {
+        try {
+          const res = await chat({ ws, asOf: e.as_of }, e.question, []) as Row;
+          const j = await judge(e.question, String(res.answer ?? ""), e.expect);
+          await sql`select gc.cmd_eval_result(${ws}, ${e.id}::bigint, ${j.pass}, ${String(res.answer ?? "")}, ${j.reason})`;
+          out.push({ id: e.id, pass: j.pass, reason: j.reason });
+        } catch (err) { out.push({ id: e.id, pass: null, reason: `Could not run: ${(err as Error).message.slice(0, 160)}` }); }
+      }
+      return json({ results: out, ran: out.length });
     }
     if (action === "forecast_backtest") return json(await forecastBacktest(ws, ["2025-03-01", "2025-03-15", "2025-03-31"]));
     if (action === "chat") {

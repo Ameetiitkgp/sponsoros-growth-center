@@ -11,16 +11,17 @@ const GROUPS = ["none", "campaign", "channel", "channel_group", "owner", "indust
 const STAGES = ["prospecting", "contacted", "proposal_sent", "negotiating", "partner_confirmed", "lost", "withdrawn"];
 
 // ---------- entity resolution (names -> ids) ----------
-let cache: { at: number; ws: string; campaigns: Row[]; team: Row[]; industries: string[]; metrics: Row[] } | null = null;
+let cache: { at: number; ws: string; campaigns: Row[]; team: Row[]; industries: string[]; metrics: Row[]; brands: Row[] } | null = null;
 async function entities(ws: string) {
   if (cache && cache.ws === ws && Date.now() - cache.at < 15000) return cache;
-  const [campaigns, team, industries, metrics] = await readOnly((tx) => Promise.all([
+  const [campaigns, team, industries, metrics, brands] = await readOnly((tx) => Promise.all([
     tx`select campaign_id, campaign_name, channel, channel_group, status, owner_id from gc.u_campaigns(${ws}) order by campaign_id`,
     tx`select owner_id, owner_name from gc.team order by owner_id`,
     tx`select distinct industry from gc.u_brands(${ws}) where industry is not null order by 1`,
     tx`select * from gc.metric_catalog()`,
+    tx`select brand_id, brand_name from gc.u_brands(${ws})`,
   ]));
-  cache = { at: Date.now(), ws, campaigns: campaigns as Row[], team: team as Row[], industries: (industries as Row[]).map((r) => r.industry), metrics: metrics as Row[] };
+  cache = { at: Date.now(), ws, campaigns: campaigns as Row[], team: team as Row[], industries: (industries as Row[]).map((r) => r.industry), metrics: metrics as Row[], brands: brands as Row[] };
   return cache;
 }
 
@@ -53,7 +54,15 @@ async function resolveFilters(ws: string, f: Row | undefined): Promise<Row> {
     } else if (k === "stage") {
       if (!STAGES.includes(s)) throw new UserError(`stage must be one of ${STAGES.join(", ")}`);
       out.stage = s;
-    } else if (["channel", "brand_id", "support_type", "job_title"].includes(k)) out[k] = s;
+    } else if (k === "brand" || k === "brand_name" || k === "brand_id") {
+      const hit = e.brands.find((b) => b.brand_id.toLowerCase() === s.toLowerCase()) ?? e.brands.find((b) => norm(b.brand_name) === norm(s)) ??
+        e.brands.find((b) => norm(b.brand_name).includes(norm(s)));
+      if (!hit) {
+        const near = e.brands.filter((b) => norm(s).split(" ").some((w) => w.length > 2 && norm(b.brand_name).includes(w))).slice(0, 8).map((b) => b.brand_name);
+        throw new UserError(`Unknown brand "${s}".${near.length ? ` Similar: ${near.join(", ")}` : ""}`);
+      }
+      out.brand_id = hit.brand_id; out.brand_name = hit.brand_name;
+    } else if (["channel", "support_type", "job_title"].includes(k)) out[k] = s;
   }
   return out;
 }
@@ -75,7 +84,7 @@ const N = (description: string) => ({ type: "NUMBER", description });
 const I = (description: string) => ({ type: "INTEGER", description });
 const FILTERS = {
   type: "OBJECT", description: "Optional filters. Names are resolved to ids (e.g. campaign:'LinkedIn', owner:'Riya').",
-  properties: { campaign: S("campaign id (SC01) or name"), owner: S("owner id (T01) or name"), industry: S("industry name"), channel_group: S("cold | warm | inbound | planned"), channel: S("email | linkedin | introduction | web_inbound"), stage: S("opportunity stage"), support_type: S("cash | in_kind"), brand_id: S("brand id"), job_title: S("contact job title") },
+  properties: { brand: S("brand name or id, e.g. 'Evergreen Studio'"), campaign: S("campaign id (SC01) or name"), owner: S("owner id (T01) or name"), industry: S("industry name"), channel_group: S("cold | warm | inbound | planned"), channel: S("email | linkedin | introduction | web_inbound"), stage: S("opportunity stage"), support_type: S("cash | in_kind"), brand_id: S("brand id"), job_title: S("contact job title") },
 };
 const ASOF = S("Snapshot date YYYY-MM-DD (end of day IST). Defaults to the dashboard date. Data covers 2025-01-15..2025-04-20.");
 
@@ -94,6 +103,7 @@ export const DECLS: Record<string, Row> = {
   forecast_cash: { name: "forecast_cash", description: "Seeded Monte Carlo forecast of cash collected before fest opening: P10/P50/P90, probability of hitting base and stretch targets, contributions and top driver deals. SIMULATED.", parameters: { type: "OBJECT", properties: { as_of: ASOF, sims: I("500-20000, default 5000"), target_inr: N("optional custom target") } } },
   plan_cash_levers: { name: "plan_cash_levers", description: "What-if planner for CASH BEFORE FEST: simulate policy levers (require an advance %, cap payment terms, collect vendor docs at signing to cap onboarding days, renegotiate already-signed deals, revive stale deals). Returns P50 now vs with levers, probability of hitting the base target, and each lever's effect alone. SIMULATED.", parameters: { type: "OBJECT", properties: { advance_pct_min: N("minimum advance % to require (0-100)"), max_terms_days: N("cap on payment terms in days"), onboarding_days_max: N("max vendor onboarding days if documents are collected at signing"), apply_to_signed: { type: "BOOLEAN", description: "also renegotiate signed unpaid deals" }, revive_stale: { type: "BOOLEAN", description: "re-engage deals idle >14 days" }, as_of: ASOF } } },
   forecast_backtest: { name: "forecast_backtest", description: "How accurate is the cash forecast? Forecasts made at past dates (no leakage) vs the simulated cash actually collected before the fest, plus the error of the older pooled (one win rate for all deals) model.", parameters: { type: "OBJECT", properties: { dates: { type: "ARRAY", items: S("YYYY-MM-DD"), description: "1-5 forecast dates, default 2025-03-01, 2025-03-15, 2025-03-31" } } } },
+  get_plan_actuals: { name: "get_plan_actuals", description: "Bengaluru 2027 plan: weekly actuals logged so far (warm intros, cold prospects worked, inbound leads, wins by channel, signed value, advance and cash collected, by segment), totals, simple learning reads (intros per person-week, advance share, win counts vs plan) and the plan's model outputs. Use for any question about how the 2027 campaign is going or for a weekly learning review.", parameters: { type: "OBJECT", properties: {} } },
   evaluate_rules: { name: "evaluate_rules", description: "Slide 3 decision rules evaluated live per campaign: value vs scale/stop thresholds, sample vs minimum, status scale|change|stop|insufficient_sample and recommended action.", parameters: { type: "OBJECT", properties: { as_of: ASOF, campaign: S("optional campaign id or name") } } },
   simulate_reallocation: { name: "simulate_reallocation", description: "What-if: move team hours per week from one campaign to another until fest. Uses value per team-hour with small-sample shrinkage and diminishing returns; returns expected incremental confirmed value and cash. SIMULATED hours.", parameters: { type: "OBJECT", properties: { from_campaign: S("campaign id or name"), to_campaign: S("campaign id or name"), hours_per_week: N("hours moved per week"), as_of: ASOF }, required: ["from_campaign", "to_campaign", "hours_per_week"] } },
   backtest: { name: "backtest", description: "No-leakage backtest: rule statuses using ONLY data up to decision_date, then what each campaign actually produced between decision_date and outcome_date. Use to judge whether early signals were right.", parameters: { type: "OBJECT", properties: { decision_date: S("YYYY-MM-DD"), outcome_date: S("YYYY-MM-DD") }, required: ["decision_date", "outcome_date"] } },
@@ -113,9 +123,9 @@ export const DECLS: Record<string, Row> = {
 };
 
 export const AGENT_TOOLS: Record<string, string[]> = {
-  analyst: ["list_entities", "get_kpis", "query_metric", "compare_dates", "conversion_rate", "list_records", "what_changed", "stage_outcomes", "get_assumptions", "final_answer"],
-  collections: ["list_entities", "get_kpis", "cash_ledger", "pipeline_feasibility", "forecast_cash", "plan_cash_levers", "forecast_backtest", "list_records", "query_metric", "get_assumptions", "final_answer"],
-  execution: ["list_entities", "get_kpis", "evaluate_rules", "simulate_reallocation", "plan_cash_levers", "backtest", "conversion_rate", "query_metric", "list_records", "list_tasks", "get_assumptions", "propose_task", "propose_deal_update", "propose_campaign_update", "propose_rule_update", "final_answer"],
+  analyst: ["list_entities", "get_kpis", "get_plan_actuals", "query_metric", "compare_dates", "conversion_rate", "list_records", "what_changed", "stage_outcomes", "get_assumptions", "final_answer"],
+  collections: ["list_entities", "get_kpis", "get_plan_actuals", "cash_ledger", "pipeline_feasibility", "forecast_cash", "plan_cash_levers", "forecast_backtest", "list_records", "query_metric", "get_assumptions", "final_answer"],
+  execution: ["list_entities", "get_kpis", "get_plan_actuals", "evaluate_rules", "simulate_reallocation", "plan_cash_levers", "backtest", "conversion_rate", "query_metric", "list_records", "list_tasks", "get_assumptions", "propose_task", "propose_deal_update", "propose_campaign_update", "propose_rule_update", "final_answer"],
 };
 
 // ---------- executors ----------
@@ -175,7 +185,7 @@ export async function runTool(name: string, a: Row, ctx: Ctx, proposals: Row[]):
       const limit = Math.max(1, Math.min(100, Number(a.limit) || 20));
       let rows: Row[] = [];
       const ent = String(a.entity);
-      if (ent === "opportunities") rows = num(await readOnly((tx) => tx`select opportunity_id, brand_name, industry, campaign_id, campaign_name, channel_group, support_type, stage, proposed_value_inr, confirmed_value_inr, owner_id, owner_name, days_in_stage, ever_confirmed, is_new from gc.opp_state(${ws}, ${d}::date)`)) as Row[];
+      if (ent === "opportunities") rows = num(await readOnly((tx) => tx`select opportunity_id, brand_id, brand_name, industry, campaign_id, campaign_name, channel_group, support_type, stage, proposed_value_inr, confirmed_value_inr, owner_id, owner_name, days_in_stage, ever_confirmed, is_new from gc.opp_state(${ws}, ${d}::date)`)) as Row[];
       else if (ent === "brands") rows = num(await readOnly((tx) => tx`select b.*, c.campaign_name source_campaign_name from gc.brand_state(${ws}, ${d}::date) b left join gc.u_campaigns(${ws}) c on c.campaign_id = b.source_campaign_id`)) as Row[];
       else if (ent === "interactions") rows = num(await readOnly((tx) => tx`select rec_id interaction_id, brand_id, brand_name, campaign_id, campaign_name, channel_group, owner_id, owner_name, industry, event_type, outcome, job_title, ts occurred_at from gc.facts(${ws}, ${d}::date) where pop = 'event'`)) as Row[];
       else if (ent === "campaigns") { const [r] = await readOnly((tx) => tx`select gc.campaign_table(${ws}, ${d}::date) t`); rows = num((r as Row).t) as Row[]; }
@@ -185,7 +195,7 @@ export async function runTool(name: string, a: Row, ctx: Ctx, proposals: Row[]):
       else if (ent === "proposals") rows = num(await readOnly((tx) => tx`select proposal_id, kind, payload, rationale, status, created_at, decided_at from gc.proposals where ws = ${ws} order by created_at desc limit 50`)) as Row[];
       else if (ent === "changes") rows = num(await readOnly((tx) => tx`select id, actor, action, entity, entity_id, before, after, at from gc.audit where ws = ${ws} order by id desc limit 50`)) as Row[];
       else throw new UserError("entity must be opportunities, brands, interactions, campaigns, cash, pipeline, tasks, proposals or changes");
-      for (const [k, v] of Object.entries(f)) rows = rows.filter((r) => r[k] === undefined || String(r[k]) === String(v));
+      for (const [k, v] of Object.entries(f)) rows = rows.filter((r) => r[k] === undefined || String(r[k]).toLowerCase() === String(v).toLowerCase());
       const total = rows.length;
       if (a.sort_by) {
         const key = String(a.sort_by), dir = a.order === "asc" ? 1 : -1;
@@ -242,6 +252,27 @@ export async function runTool(name: string, a: Row, ctx: Ctx, proposals: Row[]):
     case "forecast_backtest": {
       const ds = (Array.isArray(a.dates) && a.dates.length ? a.dates : ["2025-03-01", "2025-03-15", "2025-03-31"]).slice(0, 5).map((d: unknown) => checkDate(d, "date"));
       return await forecastBacktest(ws, ds);
+    }
+    case "get_plan_actuals": {
+      const [r] = await readOnly((tx) => tx`select gc.plan_actuals(${ws}) a, gc.setting(${ws}, 'plan_2027') p, gc.setting(${ws}, 'cash_target_base') b, gc.setting(${ws}, 'cash_target_stretch') st`);
+      const a = num((r as Row).a) as Row, plan = num((r as Row).p) as Row, t = a.totals ?? {};
+      const weeks = Number(a.weeks_logged || 0), personWeeks = weeks * 7;
+      return {
+        weeks_logged: weeks, demo_data: !!a.demo, totals: t, rows: a.rows,
+        reads: weeks ? {
+          warm_intros_per_person_week: personWeeks ? round(Number(t.warm_intros) / personWeeks, 3) : null, plan_warm_intros_per_person_week_base: 0.592, plan_warm_intros_per_person_week_stretch: 1.066,
+          advance_share_of_signed: Number(t.signed_inr) ? round(Number(t.advance_inr) / Number(t.signed_inr), 4) : null, plan_advance_share_stretch: 0.5,
+          wins_so_far: t.wins, cash_collected_so_far_inr: t.cash_collected_inr, cash_target_base_inr: Number((r as Row).b), cash_target_stretch_inr: Number((r as Row).st),
+        } : null,
+        plan_model: plan,
+        experiments: [
+          { id: "E1", name: "Warm-intro engine", metric: "warm intros per person per week (7 people)", scale_at: 1.0, stop_below: 0.6, min_weeks: 2 },
+          { id: "E2", name: "Advance collection", metric: "advance collected / signed value", scale_at: 0.45, stop_below: 0.25, min_wins: 3 },
+          { id: "E3", name: "Warm conversion at new package prices", metric: "warm wins vs wins expected at plan rates, after allowing for the sales cycle (ratio, computed in the 2027 plan tab)", scale_at: 0.9, stop_below: 0.6 },
+          { id: "E4", name: "Cold outbound with outcome packages", metric: "cold wins vs wins expected at the 2025 cold rate (ratio, computed in the 2027 plan tab)", scale_at: 4, stop_below: 1.5, min_cold_worked: 40 },
+        ],
+        note: weeks ? "Wins lag the work by the sales cycle (about 2-5 weeks by segment), so early conversion reads understate the true rate; the 2027 plan tab adjusts for this." : "No 2027 actuals logged yet in this workspace. The team logs them weekly in the 2027 plan tab (a SIMULATED demo can be loaded there).",
+      };
     }
     case "evaluate_rules": {
       const d = asOf(ctx, a);

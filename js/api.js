@@ -86,4 +86,7 @@ export const api = {
   chat: (ws, asOf, message, history, onEvent) => chatStream({ action: "chat", ws, as_of: asOf, message, history }, onEvent),
   plan: (ws, asOf, levers) => call({ action: "plan", ws, as_of: asOf, levers }, { timeoutMs: 60000 }),
   forecastBacktest: (ws) => call({ action: "forecast_backtest", ws }, { timeoutMs: 90000 }),
+  learning: (ws) => call({ action: "learning", ws }),
+  planActuals: (ws) => call({ action: "plan_actuals", ws }),
+  runEvals: (ws) => call({ action: "run_evals", ws }, { timeoutMs: 150000 }),
 };

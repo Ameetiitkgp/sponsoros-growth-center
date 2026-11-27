@@ -28,6 +28,7 @@ export function initChat(reset = false) {
   panel.querySelector("#chat-clear").onclick = () => { msgs = []; save(); renderChat(); };
   document.querySelector("#chat-toggle").onclick = () => document.body.classList.toggle("chat-open");
   panel.addEventListener("click", onClick);
+  if (!window.__gcAsk) { window.__gcAsk = true; window.addEventListener("gc-ask", (e) => send(e.detail)); }
   renderChat();
 }
 
@@ -76,6 +77,9 @@ function tick() {
 async function onClick(e) {
   const b = e.target.closest("button"); if (!b) return;
   if (b.dataset.ask) return send(b.dataset.ask);
+  if (b.dataset.rate) return rate(Number(b.dataset.idx), Number(b.dataset.rate));
+  if (b.dataset.fbSend) return sendFeedback(Number(b.dataset.idx));
+  if (b.dataset.lessonAct) return lessonAct(Number(b.dataset.idx), b.dataset.lessonAct);
   if (b.dataset.retry) { msgs = msgs.filter((m) => m !== msgs[Number(b.dataset.idx)]); return send(b.dataset.retry); }
   const pid = b.dataset.pid;
   if (!pid) return;
@@ -100,6 +104,50 @@ async function onClick(e) {
     }
     save(); renderChat();
   } catch { /* toast already shown */ }
+}
+
+function questionFor(idx) {
+  for (let i = idx - 1; i >= 0; i--) if (msgs[i].role === "user") return msgs[i];
+  return null;
+}
+async function rate(idx, rating) {
+  const m = msgs[idx]; if (!m || !m.resp) return;
+  if (rating === -1) { m.fb = { ...(m.fb || {}), open: true, rating: -1 }; renderChat(); document.querySelector(`#chat [data-fb-text="${idx}"]`)?.focus(); return; }
+  await submitFeedback(idx, 1, "");
+}
+async function sendFeedback(idx) {
+  const txt = document.querySelector(`#chat [data-fb-text="${idx}"]`)?.value || "";
+  await submitFeedback(idx, -1, txt);
+}
+async function submitFeedback(idx, rating, comment) {
+  const m = msgs[idx], q = questionFor(idx);
+  m.fb = { ...(m.fb || {}), busy: true }; renderChat();
+  try {
+    const r = await api.mutate(state.ws, "feedback", { rating, comment, question: q?.text ?? "", answer: m.resp.answer ?? "", as_of: m.as_of, agents: m.resp.agents, verification: m.resp.verification, model: m.resp.model, cached: !!m.resp.cached });
+    const res = r.result || {};
+    m.fb = { done: true, rating, lesson: res.lesson || null, eval: !!res.eval_id, comment };
+    toast(rating > 0 ? "Thanks: marked as a good answer" : res.eval_id ? "Saved as a regression test" : "Feedback saved", "ok");
+  } catch (e) { m.fb = { open: rating < 0, rating, error: e.message }; }
+  state.learn && (state.learn.ws = null);
+  save(); renderChat();
+}
+async function lessonAct(idx, decision) {
+  const m = msgs[idx]; const l = m?.fb?.lesson; if (!l) return;
+  try { await api.mutate(state.ws, "lesson", { lesson_id: l.lesson_id, decision }); l.status = decision === "activate" ? "active" : "dismissed"; toast(decision === "activate" ? "Lesson applied: future answers in this workspace will follow it" : "Lesson dismissed", "ok"); }
+  catch (e) { toast(e.message, "err"); }
+  state.learn && (state.learn.ws = null);
+  save(); renderChat();
+}
+function feedbackBar(m, idx) {
+  const f = m.fb || {};
+  if (f.done) {
+    const l = f.lesson;
+    return `<div class="fb small">${f.rating > 0 ? "👍 Marked as a good answer." : `👎 Thanks.${f.eval ? " Saved as a regression test." : ""}`}
+      ${l ? `<div class="lesson-card"><b>Proposed lesson:</b> ${esc(l.text)}<div>${l.status === "active" ? badge("applied", "good") : l.status === "dismissed" ? badge("dismissed", "neutral") : `<button class="btn sm primary" data-lesson-act="activate" data-idx="${idx}">Apply to my workspace</button> <button class="btn sm ghost" data-lesson-act="dismiss" data-idx="${idx}">Dismiss</button>`}</div></div>` : f.rating < 0 && f.comment ? `<div class="muted">No general lesson could be drawn from that safely; the regression test still keeps it fixed.</div>` : ""}</div>`;
+  }
+  if (f.open) return `<div class="fb"><textarea data-fb-text="${idx}" rows="2" maxlength="600" placeholder="What was wrong, or what should it have said? (this becomes a test case and a suggested lesson)"></textarea>
+    <button class="btn sm primary" data-fb-send="1" data-idx="${idx}" ${f.busy ? "disabled" : ""}>${f.busy ? "Saving…" : "Send"}</button> ${f.error ? `<span class="neg small">${esc(f.error)}</span>` : ""}</div>`;
+  return `<div class="fb-btns"><button class="btn sm ghost" title="Good answer" data-rate="1" data-idx="${idx}" ${f.busy ? "disabled" : ""}>👍</button><button class="btn sm ghost" title="Wrong or unhelpful: tell the copilot why" data-rate="-1" data-idx="${idx}" ${f.busy ? "disabled" : ""}>👎</button></div>`;
 }
 
 function proposalSummary(p) {
@@ -160,13 +208,15 @@ function answerCard(m, idx) {
   const trace = (r.trace || []).map((t) => `<li><code>${esc(t.agent)} → ${esc(t.tool)}</code> <span class="muted small">${esc(t.ms)} ms${t.ok ? "" : " · failed: " + esc(t.error)}</span><div class="small mono">${esc(JSON.stringify(t.args))}</div></li>`).join("");
   return `<div class="msg bot">
     <div class="meta">${(r.agents || []).map((a) => badge(a, "agent")).join(" ")} ${r.refusal_type ? badge(r.refusal_type.replace(/_/g, " "), "bad", "The copilot is telling you what the data cannot support") : ""} ${vb}</div>
-    <div class="answer">${esc(r.answer || "").replace(/\n/g, "<br>")}</div>
+    <div class="answer">${esc(r.answer || "").replace(/\*\*([^*<]{1,200})\*\*/g, "<b>$1</b>").replace(/\n/g, "<br>")}</div>
     ${props}
     ${ev ? `<details><summary>Evidence (${(r.evidence || []).length})</summary><ul class="small">${ev}</ul></details>` : ""}
     ${as ? `<details><summary>Assumptions</summary><ul class="small plain">${as}</ul></details>` : ""}
     ${gaps ? `<details open><summary>What the data cannot tell us</summary><ul class="small">${gaps}</ul></details>` : ""}
     ${r.cached ? `<p class="small muted">Instant answer: same question on unchanged data (cached). Any edit to your workspace clears it.</p>` : ""}
     ${trace ? `<details><summary>Show work (${(r.trace || []).length} tool calls${r.ms ? `, ${(r.ms / 1000).toFixed(1)}s` : ""})</summary><ul class="small trace">${trace}</ul><p class="small muted">Model: ${esc(r.model || "–")} · as of ${esc(r.as_of || m.as_of)}</p></details>` : ""}
+    ${r.lessons_applied ? `<p class="small muted">Applied ${r.lessons_applied} lesson(s) learned from your feedback.</p>` : ""}
+    ${feedbackBar(m, idx)}
     ${(r.follow_ups || []).length ? `<div class="chips">${r.follow_ups.map((f) => `<button class="chip" data-ask="${esc(f)}">${esc(f)}</button>`).join("")}</div>` : ""}
   </div>`;
 }

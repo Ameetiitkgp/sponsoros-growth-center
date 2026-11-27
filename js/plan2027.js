@@ -102,7 +102,8 @@ export function simulate(sc, { sims = 6000, seed = 7, cfg = DEFAULTS } = {}) {
   const fest = cfg.festDay, t7 = fest - 7;
   const cash = [], cashT7 = [], signed = [], wins = [], segCash = Object.fromEntries(cfg.segments.map((s) => [s.key, 0]));
   for (let i = 0; i < sims; i++) {
-    const rate = { warm: beta(...cal.ratePost.warm, r), inbound: beta(...cal.ratePost.inbound, r), cold: beta(...cal.ratePost.cold, r) };
+    const rs = cfg.rateScale || {};
+    const rate = { warm: Math.min(0.98, beta(...cal.ratePost.warm, r) * (rs.warm ?? 1)), inbound: Math.min(0.98, beta(...cal.ratePost.inbound, r) * (rs.inbound ?? 1)), cold: Math.min(0.98, beta(...cal.ratePost.cold, r) * (rs.cold ?? 1)) };
     let c = 0, c7 = 0, sg = 0, w = 0;
     for (const s of cfg.segments) {
       const gm = gccModeOf(sc, s), mode = gm || s.deal[1];
@@ -117,7 +118,7 @@ export function simulate(sc, { sims = 6000, seed = 7, cfg = DEFAULTS } = {}) {
           if (sign >= fest) continue;
           w++; sg += deal;
           const onb = ((sc.docs ? s.onb[0] : s.onb[0] + r() * (s.onb[1] - s.onb[0])) * 7) / 5;
-          const adv = sc.terms === "current" ? pickMix(HIST.advanceMix, r) : s.advStr;
+          const adv = sc.terms === "current" ? pickMix(HIST.advanceMix, r) : (cfg.advanceOverride != null && s.advStr < 100 ? cfg.advanceOverride : s.advStr);
           const terms = sc.terms === "current" ? pickMix(HIST.termsMix, r) : s.termsStr;
           const late = r() < HIST.lateShare ? 1 + Math.floor(r() * HIST.lateMax) : 0;
           const ready = sign + Math.floor(1 + onb);
@@ -160,3 +161,75 @@ export function waterfall(cfg = DEFAULTS, sims = 4000) {
   for (const l of LEVERS) { sc = { ...sc, ...l.set }; const p = simulate(sc, { sims, cfg }).cashP50; steps.push({ label: l.label, p50: p, delta: p - steps[steps.length - 1].p50 }); }
   return steps;
 }
+
+// ---------- learning from results (2027 actuals) ----------
+// Wins lag the work by the sales cycle, so each week's work only counts in proportion to the share of its
+// cycle that has elapsed (exposure). Learned values are Bayesian: the 2025 calibration is the prior, at a
+// deliberately modest strength so that 2-3 weeks of real data can move it.
+export const PRIOR = { introPersonWeeks: 14, warmWins: 8, inboundWins: 6, coldWins: 1, advanceDeals: 3, avgDeal: 200000 };
+export const EXPERIMENTS = [
+  { id: "E1", name: "Warm-intro engine", metric: "warm intros per person per week", scale: 1.0, stop: 0.6, fmt: (v) => v.toFixed(2) },
+  { id: "E2", name: "Advance collection", metric: "advance collected / signed value", scale: 0.45, stop: 0.25, fmt: (v) => `${Math.round(v * 100)}%` },
+  { id: "E3", name: "Warm conversion at new prices", metric: "warm wins vs expected at plan rates", scale: 0.9, stop: 0.6, fmt: (v) => `${v.toFixed(2)}x plan` },
+  { id: "E4", name: "Cold outbound with outcome packages", metric: "cold wins vs expected at 2025 cold rate", scale: 4, stop: 1.5, fmt: (v) => `${v.toFixed(1)}x 2025` },
+];
+
+export function learn(rows, sc, cfg = DEFAULTS) {
+  const cal = calibrate(cfg);
+  if (!rows?.length) return null;
+  const L = Math.max(...rows.map((x) => x.week_no));
+  const people = cfg.growthExecs + cfg.leads, personWeeks = L * people;
+  const seg = Object.fromEntries(cfg.segments.map((x) => [x.key, x]));
+  const F = (t, c) => Math.max(0, Math.min(1, (t - 0.75 * c) / (0.6 * c)));
+  const p0 = { warm: cal.ratePost.warm[0] / (cal.ratePost.warm[0] + cal.ratePost.warm[1]), inbound: cal.ratePost.inbound[0] / (cal.ratePost.inbound[0] + cal.ratePost.inbound[1]), cold: cal.ratePost.cold[0] / (cal.ratePost.cold[0] + cal.ratePost.cold[1]) };
+  const tot = { intros: 0, cold: 0, inbound: 0, winsWarm: 0, winsCold: 0, winsInbound: 0, signed: 0, advance: 0, cash: 0 };
+  const expW = { warm: 0, cold: 0, inbound: 0 };
+  for (const x of rows) {
+    const s = seg[x.segment]; if (!s) continue;
+    const c = HIST.cycleDays * s.cycle, f = F((L - x.week_no + 0.5) * 7, c);
+    const mode = gccModeOf(sc, s) || s.deal[1], m = sizeMult(mode, cfg.sizeElasticity, HIST.avgDeal);
+    expW.warm += x.warm_intros * f * p0.warm * m; expW.cold += x.cold_worked * f * p0.cold * m; expW.inbound += x.inbound_leads * f * p0.inbound * m;
+    tot.intros += x.warm_intros; tot.cold += x.cold_worked; tot.inbound += x.inbound_leads; tot.winsWarm += x.wins_warm; tot.winsCold += x.wins_cold; tot.winsInbound += x.wins_inbound;
+    tot.signed += Number(x.signed_inr); tot.advance += Number(x.advance_inr); tot.cash += Number(x.cash_collected_inr);
+  }
+  const gammaPost = (a0, b0, k, e) => { const a = a0 + k, b = b0 + e; return { mean: a / b, lo: Math.max(0, (a - 1.28 * Math.sqrt(a)) / b), hi: (a + 1.28 * Math.sqrt(a)) / b }; };
+  const r0 = cal.warmPerPersonWeek * (sc.warmMult || 1); // prior = the plan's own intro assumption for this case
+  const intro = gammaPost(r0 * PRIOR.introPersonWeeks, PRIOR.introPersonWeeks, tot.intros, personWeeks);
+  const kWarm = gammaPost(PRIOR.warmWins, PRIOR.warmWins, tot.winsWarm, expW.warm);
+  const kIn = gammaPost(PRIOR.inboundWins, PRIOR.inboundWins, tot.winsInbound, expW.inbound);
+  const kCold = gammaPost(PRIOR.coldWins, PRIOR.coldWins, tot.winsCold, expW.cold);
+  const adv0 = sc.terms === "current" ? 0.325 : 0.5, w0 = PRIOR.advanceDeals * PRIOR.avgDeal;
+  const advPost = (adv0 * w0 + tot.advance) / (w0 + tot.signed);
+  const wins = tot.winsWarm + tot.winsCold + tot.winsInbound;
+  const status = (e, v, enough) => (!enough ? "insufficient" : v >= e.scale ? "scale" : v < e.stop ? "stop" : "change");
+  const E = EXPERIMENTS;
+  const experiments = [
+    { ...E[0], raw: personWeeks ? tot.intros / personWeeks : 0, learned: intro.mean, lo: intro.lo, hi: intro.hi, plan: r0, n: `${tot.intros} intros, ${personWeeks} person-weeks`, status: status(E[0], intro.mean, L >= 2),
+      action: { scale: "Keep the intro program; add a second alumni or VC source.", change: "Intro supply is below plan: give each exec a weekly intro quota and ask every signed sponsor for two referrals.", stop: "The intro engine is not working: move hours to inbound and the strongest segment, and re-plan targets.", insufficient: "Log at least two weeks before judging intro supply." } },
+    { ...E[1], raw: tot.signed ? tot.advance / tot.signed : 0, learned: advPost, lo: null, hi: null, plan: adv0, n: `${wins} wins, ${lakh(tot.signed)} signed`, status: status(E[1], advPost, wins >= 3),
+      action: { scale: "Advances are landing: keep 50% advance as the default term.", change: "Advances are below plan: make the advance a condition of the package price, and offer a small discount for 100% upfront.", stop: "Sponsors refuse advances: switch to invoice-on-signing with Net 7 and chase every unpaid invoice weekly.", insufficient: "Need at least 3 signed deals to judge advance collection." } },
+    { ...E[2], raw: expW.warm ? tot.winsWarm / expW.warm : 0, learned: kWarm.mean, lo: kWarm.lo, hi: kWarm.hi, plan: 1, n: `${tot.winsWarm} warm wins vs ${expW.warm.toFixed(1)} expected`, status: status(E[2], kWarm.mean, expW.warm >= 2),
+      action: { scale: "Warm deals close at plan rates or better at the new prices: protect intro supply.", change: "Warm deals close below plan: test a lower entry package (for example ₹1.5L D2C) against the full one.", stop: "Warm deals are not closing at these prices: cut package prices or scope before adding volume.", insufficient: "Too early: deals worked in the last 2-5 weeks have not had time to close." } },
+    { ...E[3], raw: expW.cold ? tot.winsCold / expW.cold : 0, learned: kCold.mean, lo: kCold.lo, hi: kCold.hi, plan: 1, n: `${tot.winsCold} cold wins from ${tot.cold} prospects worked`, status: status(E[3], kCold.mean, tot.cold >= 40),
+      action: { scale: "Outcome packages make cold outbound work: shift more hours to cold outreach in the winning segment.", change: "Some cold traction: keep a small cold test running and compare messages.", stop: "Cold outbound still does not convert: cap it at 20% of hours and redeploy the rest to warm intros.", insufficient: "Need at least 40 cold prospects worked to judge." } },
+  ];
+  const learnedCfg = { ...cfg, warmPerPersonWeek: intro.mean / (sc.warmMult || 1), rateScale: { warm: kWarm.mean, inbound: kIn.mean, cold: kCold.mean }, advanceOverride: sc.terms === "current" ? null : Math.round(advPost * 100) };
+  return { weeks: L, personWeeks, totals: tot, wins, expected: expW, experiments, learnedCfg, k: { warm: kWarm, inbound: kIn, cold: kCold }, intro, advPost };
+}
+
+/** Re-forecast the selected case with learned values, and attribute the change to each learned input. */
+export function reforecast(sc, cfg, learned, sims = 3000) {
+  const plan = simulate(sc, { sims, cfg }).cashP50;
+  const all = simulate(sc, { sims, cfg: learned.learnedCfg }).cashP50;
+  const only = (patch) => simulate(sc, { sims, cfg: { ...cfg, ...patch } }).cashP50 - plan;
+  return {
+    plan, learned: all, delta: all - plan,
+    drivers: [
+      { label: "Warm-intro supply", delta: only({ warmPerPersonWeek: learned.learnedCfg.warmPerPersonWeek }) },
+      { label: "Conversion (warm, inbound, cold)", delta: only({ rateScale: learned.learnedCfg.rateScale }) },
+      ...(learned.learnedCfg.advanceOverride != null ? [{ label: "Advance share", delta: only({ advanceOverride: learned.learnedCfg.advanceOverride }) }] : []),
+    ],
+  };
+}
+
+function lakh(v) { return `₹${(Number(v) / 100000).toFixed(Number(v) >= 1000000 ? 1 : 2)}L`; }

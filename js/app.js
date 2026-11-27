@@ -9,7 +9,7 @@ import { initChat, renderChat } from "./chat.js";
 const MIN = "2025-01-15", MAX = "2025-04-20", FEST = "2025-04-12";
 const TABS = [
   ["overview", "Overview"], ["campaigns", "Campaigns"], ["pipeline", "Pipeline"], ["deals", "Deals"],
-  ["plan27", "2027 plan"], ["cash", "Cash (sim)"], ["plan", "Cash levers"], ["tasks", "Tasks"], ["rules", "Rules & assumptions"], ["activity", "Activity"], ["about", "How it works"],
+  ["plan27", "2027 plan"], ["cash", "Cash (sim)"], ["plan", "Cash levers"], ["tasks", "Tasks"], ["learning", "Learning"], ["rules", "Rules & assumptions"], ["activity", "Activity"], ["about", "How it works"],
 ];
 
 export const state = {
@@ -18,7 +18,8 @@ export const state = {
   tab: (location.hash || "").replace("#", "") || "overview",
   data: null, loading: false, error: null, forecast: null, forecastBusy: false,
   dealFilter: { q: "", stage: "", campaign: "", owner: "" },
-  p27: { levers: [false, false, false, false, false], hours: 15, elasticity: 0.3, warmRate: null, coldConv: null, result: null, wf: null, key: "" },
+  p27: { levers: [false, false, false, false, false], hours: 15, elasticity: 0.3, warmRate: null, coldConv: null, result: null, wf: null, key: "", actuals: null, actualsWs: null, learned: null, rf: null, rfKey: "" },
+  learn: { data: null, ws: null, running: false },
   plan: { levers: { advance_pct_min: 50, max_terms_days: 15, onboarding_days_max: 5, apply_to_signed: true, revive_stale: false }, result: null, busy: false, bt: null, btBusy: false, key: "" },
 };
 if (!TABS.some(([k]) => k === state.tab)) state.tab = "overview";
@@ -53,6 +54,7 @@ export async function mutate(op, args, okMsg) {
     const r = await api.mutate(state.ws, op, args);
     toast(okMsg || "Saved", "ok");
     state.forecast = null; state.plan.result = null;
+    if (op === "reset") { state.p27.actualsWs = null; state.learn.ws = null; }
     await load();
     return r;
   } catch (e) {
@@ -124,7 +126,7 @@ export function render() {
     $("#retry")?.addEventListener("click", load);
     return;
   }
-  const views = { overview, plan27, campaigns, pipeline, deals, cash, plan, tasks, rules, activity, about };
+  const views = { overview, plan27, campaigns, pipeline, deals, cash, plan, tasks, learning, rules, activity, about };
   main.innerHTML = views[state.tab](state.data);
   afterRender[state.tab]?.(state.data);
   renderChat();
@@ -234,10 +236,26 @@ function p27run() {
   const wkey = JSON.stringify([s.hours, s.elasticity, s.warmRate, s.coldConv]);
   if (s.wkey !== wkey) { s.wf = P27.waterfall(cfg, 3000); s.wkey = wkey; }
   s.key = key;
+  p27learn();
+}
+function p27learn() {
+  const s = state.p27, sc = p27scenario(), cfg = p27cfg();
+  const rows = s.actuals?.rows || [];
+  s.learned = rows.length ? P27.learn(rows, sc, cfg) : null;
+  const rk = JSON.stringify([s.key, rows.length, s.actuals?.totals]);
+  if (s.learned && s.rfKey !== rk) { s.rf = P27.reforecast(sc, cfg, s.learned, 2500); s.rfKey = rk; }
+  if (!s.learned) s.rf = null;
+}
+async function p27loadActuals(force = false) {
+  const s = state.p27;
+  if (!force && s.actualsWs === state.ws && s.actuals) return;
+  try { s.actuals = await api.planActuals(state.ws); s.actualsWs = state.ws; s.rfKey = ""; p27learn(); if (state.tab === "plan27") render(); }
+  catch (e) { s.actuals = { rows: [], weeks_logged: 0, error: e.message }; s.actualsWs = state.ws; if (state.tab === "plan27") render(); }
 }
 function plan27() {
   const s = state.p27;
   if (!s.result) setTimeout(() => { p27run(); if (state.tab === "plan27") render(); }, 30);
+  if (s.actualsWs !== state.ws) p27loadActuals();
   const r = s.result, sc = p27scenario(), cfg = p27cfg(), cal = P27.calibrate(cfg);
   const isBase = s.levers.every((x) => !x), isStretch = s.levers.every((x) => x);
   const preset = isBase ? "Base case" : isStretch ? "Stretch case" : "Custom";
@@ -270,6 +288,7 @@ function plan27() {
       </form>
     </div>
   </section>
+  ${p27learningPanel()}
   <section class="panel">
     <div class="panel-h"><h2>By segment</h2><span class="muted small">expected values for the selected case</span></div>
     <div class="scroll"><table class="tbl"><thead><tr><th>Segment</th><th class="num">Prospects</th><th class="num">Warm intros</th><th class="num">Inbound</th><th class="num">Cold worked</th><th class="num">Package</th><th class="num">Cash before fest</th><th>Latest signing (full amount by opening · by T-7)</th></tr></thead>
@@ -296,6 +315,107 @@ function plan27() {
         <li>Average 2025 deal ₹93k; bigger tickets close less often: rate x (93k / package)^${cfg.sizeElasticity} ${assumption()}. Year-end slowdown 22 Dec-1 Jan at half pace ${assumption()}. Payment delays: 30% late by 1-10 days ${sim()}.</li>
       </ul>
     </div>
+  </section>`;
+}
+
+function p27learningPanel() {
+  const s = state.p27, L = s.learned, a = s.actuals, rf = s.rf;
+  const head = `<div class="panel-h"><h2>Learn from results</h2><span>
+      <button class="btn sm" id="p27-log">+ Log a week</button>
+      <button class="btn sm ghost" id="p27-demo">Load demo weeks ${sim()}</button>
+      ${a?.rows?.length ? `<button class="btn sm ghost" id="p27-clear">Clear</button>` : ""}</span></div>`;
+  if (!a) return `<section class="panel">${head}<p class="muted">Loading actuals…</p></section>`;
+  if (a.error) return `<section class="panel">${head}<p class="muted small">Actuals are not available yet (${esc(a.error)}).</p></section>`;
+  if (!L) return `<section class="panel">${head}<p class="small">Each week, log what actually happened by segment: warm intros, cold prospects worked, inbound leads, wins by channel, signed value, advance and cash collected. The model then updates its assumptions in a Bayesian way (the 2025 calibration is the prior, so 2-3 weeks of data can move it), re-forecasts cash before the fest, and reads each experiment as scale, change or stop. Wins lag the work by 2-5 weeks, so each week's work is only counted in proportion to the sales cycle that has elapsed. No weeks logged yet: try the demo.</p></section>`;
+  const st = { scale: ["Scale", "good"], change: ["Change", "assume"], stop: ["Stop", "bad"], insufficient: ["Too early", "neutral"] };
+  const t = L.totals;
+  const review = p27review(L, rf);
+  return `<section class="panel">${head}
+    ${a.demo ? `<p class="note-sim small">${sim()} These are demo weeks to show the loop. Log real weeks to replace them.</p>` : ""}
+    <p class="small">Week ${int(L.weeks)} of 8 logged · ${int(t.intros)} warm intros · ${int(t.cold)} cold prospects worked · ${int(t.inbound)} inbound · <b>${int(L.wins)} wins</b> · ${esc(lakh(t.signed))} signed · <b>${esc(lakh(t.cash))} collected</b> (${esc(pct(t.cash / 1700000))} of the ₹17L base target)</p>
+    <div class="exp-grid">${L.experiments.map((e) => `<div class="exp">
+      <div class="exp-h"><span class="muted small">${esc(e.id)}</span> <b>${esc(e.name)}</b> ${badge(st[e.status][0], st[e.status][1])}</div>
+      <div class="small muted">${esc(e.metric)}</div>
+      <div class="exp-v"><span>Observed <b>${esc(e.fmt(e.raw))}</b></span><span>Learned <b>${esc(e.fmt(e.learned))}</b>${e.lo != null ? ` <span class="muted small">(80%: ${esc(e.fmt(e.lo))}-${esc(e.fmt(e.hi))})</span>` : ""}</span><span>Plan <b>${esc(e.fmt(e.plan))}</b></span></div>
+      <div class="small muted">${esc(e.n)} · scale at ${esc(e.fmt(e.scale))}, stop below ${esc(e.fmt(e.stop))}</div>
+      <div class="small">${esc(e.action[e.status])}</div></div>`).join("")}</div>
+    ${rf ? `<div class="lever-hero" style="grid-template-columns:1fr auto 1fr;margin-top:12px">
+      <div><span class="muted small">Plan P50 (selected case)</span><b>${esc(lakh(Math.round(rf.plan)))}</b></div><div class="arrow">→</div>
+      <div><span class="muted small">Re-forecast with what we learned</span><b class="${rf.delta >= 0 ? "pos" : "neg"}">${esc(lakh(Math.round(rf.learned)))}</b><span class="small muted">${rf.delta >= 0 ? "+" : ""}${esc(lakh(Math.round(rf.delta)))}</span></div></div>
+      ${barRows(rf.drivers.map((d) => ({ label: d.label, value: d.delta })), { format: (v) => `${v >= 0 ? "+" : ""}${lakh(Math.round(v))}`, max: Math.max(1, ...rf.drivers.map((d) => Math.abs(d.delta))), colorFor: (x) => (x.value >= 0 ? "var(--good)" : "var(--bad)") })}` : ""}
+    <div class="review">
+      <h3>Week ${int(L.weeks)} learning review</h3>
+      <p class="small"><b>Tested:</b> ${esc(review.tested)}</p>
+      <p class="small"><b>Learned:</b> ${esc(review.learned)}</p>
+      <p class="small"><b>Forecast:</b> ${esc(review.forecast)}</p>
+      <p class="small"><b>Next week:</b></p><ul class="small">${review.next.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>
+      <button class="btn sm" id="p27-review-tasks">Create next-week tasks</button>
+      <button class="btn sm ghost" data-ask-copilot="Write this week's learning review for the Bengaluru 2027 plan: what we tested, what we learned, and what we change next week.">Ask the copilot to write it up</button>
+    </div>
+  </section>`;
+}
+
+function p27review(L, rf) {
+  const live = L.experiments.filter((e) => e.status !== "insufficient");
+  const early = L.experiments.filter((e) => e.status === "insufficient");
+  const tested = L.experiments.map((e) => e.name).join(", ") + ".";
+  const learned = live.length
+    ? live.map((e) => `${e.name}: observed ${e.fmt(e.raw)}, learned ${e.fmt(e.learned)} vs plan ${e.fmt(e.plan)} (${e.status === "scale" ? "on or above plan" : e.status === "stop" ? "well below plan" : "below plan"})`).join("; ") + "." + (early.length ? ` Too early to judge: ${early.map((e) => e.name).join(", ")}.` : "")
+    : "Not enough data yet for any experiment; keep logging.";
+  const forecast = rf ? `Re-forecast ${lakh(Math.round(rf.learned))} vs plan ${lakh(Math.round(rf.plan))} (${rf.delta >= 0 ? "+" : ""}${lakh(Math.round(rf.delta))}). Biggest driver: ${[...rf.drivers].sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))[0]?.label ?? "none"}.` : "No re-forecast yet.";
+  const next = L.experiments.filter((e) => e.status !== "scale" || e.id === "E1").map((e) => e.action[e.status]).slice(0, 4);
+  return { tested, learned, forecast, next };
+}
+
+function p27logForm(week) {
+  const rows = state.p27.actuals?.rows || [];
+  const get = (seg, k) => rows.find((r) => r.week_no === week && r.segment === seg)?.[k] ?? 0;
+  const f = [["warm_intros", "Warm intros"], ["cold_worked", "Cold worked"], ["inbound_leads", "Inbound"], ["wins_warm", "Wins warm"], ["wins_cold", "Wins cold"], ["wins_inbound", "Wins inbound"], ["signed_inr", "Signed ₹"], ["advance_inr", "Advance ₹"], ["cash_collected_inr", "Cash collected ₹"]];
+  return `<label>Week<select name="week_no">${[1, 2, 3, 4, 5, 6, 7, 8].map((w) => `<option ${w === week ? "selected" : ""}>${w}</option>`).join("")}</select></label>
+    <div class="scroll"><table class="tbl log-tbl"><thead><tr><th>Segment</th>${f.map(([, l]) => `<th class="num">${esc(l)}</th>`).join("")}</tr></thead>
+    <tbody>${P27.DEFAULTS.segments.map((g) => `<tr><td>${esc(g.name)}</td>${f.map(([k]) => `<td><input type="number" min="0" step="${k.endsWith("_inr") ? 1000 : 1}" name="${g.key}.${k}" value="${esc(get(g.key, k))}"></td>`).join("")}</tr>`).join("")}</tbody></table></div>
+    <p class="small muted">Wins are deals signed this week, whichever week the brand was first worked. Cash collected is money received this week.</p>`;
+}
+
+// ---------------- Learning (copilot feedback loop) ----------------
+async function learnLoad(force = false) {
+  const L = state.learn;
+  if (!force && L.ws === state.ws && L.data) return;
+  try { L.data = await api.learning(state.ws); L.ws = state.ws; } catch (e) { L.data = { error: e.message }; L.ws = state.ws; }
+  if (state.tab === "learning") render();
+}
+function learning() {
+  const L = state.learn;
+  if (L.ws !== state.ws) learnLoad();
+  const d = L.data;
+  if (!d) return `<div class="panel"><p class="muted">Loading…</p></div>`;
+  if (d.error) return `<div class="panel"><p class="muted">Learning data is not available yet (${esc(d.error)}).</p></div>`;
+  const active = d.lessons.filter((l) => l.status === "active"), proposed = d.lessons.filter((l) => l.status === "proposed"), retired = d.lessons.filter((l) => l.status === "retired");
+  const passN = d.evals.filter((e) => e.last_pass === true).length, ranN = d.evals.filter((e) => e.last_pass !== null).length;
+  const lessonRow = (l) => `<li><div>${esc(l.text)}${l.global ? " " + badge("global", "agent") : ""}${l.question ? `<div class="muted small">From feedback on: "${esc(l.question.slice(0, 90))}"${l.comment ? ` · you said: "${esc(l.comment.slice(0, 90))}"` : ""}</div>` : ""}</div>
+    <div>${l.global ? "" : l.status === "proposed" ? `<button class="btn sm primary" data-lesson="${l.id}" data-dec="activate">Apply</button> <button class="btn sm ghost" data-lesson="${l.id}" data-dec="dismiss">Dismiss</button>` : l.status === "active" ? `<button class="btn sm ghost" data-lesson="${l.id}" data-dec="retire">Retire</button>` : `<button class="btn sm ghost" data-lesson="${l.id}" data-dec="activate">Re-apply</button>`}</div></li>`;
+  return `
+  <div class="note-sim small">The copilot learns from your feedback in this workspace. Rate any answer with 👍 or 👎. A 👎 with a correction does two things: it becomes a <b>regression test</b> (the same question is re-asked later and checked against what you said), and the copilot drafts a short <b>lesson</b> you can apply. Lessons only affect your workspace, never override the core rules (tools and number checks always apply), and can be retired at any time.</div>
+  <section class="kpis">
+    ${kpi("Answers rated", int(d.stats.total), "", `${int(d.stats.up)} 👍 · ${int(d.stats.down)} 👎`)}
+    ${kpi("Lessons applied", int(active.length), "", `${int(proposed.length)} waiting for your approval`)}
+    ${kpi("Regression tests", int(d.evals.length), "", ranN ? `${int(passN)} of ${int(ranN)} passing on last run` : "not run yet")}
+  </section>
+  <section class="grid2">
+    <div class="panel"><div class="panel-h"><h2>Lessons</h2></div>
+      ${proposed.length ? `<h3 class="small">Waiting for approval</h3><ul class="log lessons">${proposed.map(lessonRow).join("")}</ul>` : ""}
+      <h3 class="small">Applied</h3>${active.length ? `<ul class="log lessons">${active.map(lessonRow).join("")}</ul>` : `<p class="muted small">None yet. Give a 👎 with a correction in the chat to create one.</p>`}
+      ${retired.length ? `<details><summary class="small">Retired (${retired.length})</summary><ul class="log lessons">${retired.map(lessonRow).join("")}</ul></details>` : ""}
+    </div>
+    <div class="panel"><div class="panel-h"><h2>Regression tests</h2><button class="btn sm" id="run-evals" ${L.running || !d.evals.length ? "disabled" : ""}>${L.running ? "Running…" : "Re-run all"}</button></div>
+      ${d.evals.length ? `<ul class="log">${d.evals.map((e) => `<li><div><b>${esc(e.question.slice(0, 120))}</b> <span class="muted small">(as of ${esc(dateLabel(e.as_of))})</span>
+        <div class="small">Must: ${esc(e.expect)}</div>
+        ${e.last_run_at ? `<div class="small">${e.last_pass ? badge("pass", "good") : badge("fail", "bad")} ${esc(e.last_reason ?? "")} <span class="muted">· ${int(e.passes)}/${int(e.runs)} runs passed</span></div>` : `<div class="small muted">Not run yet.</div>`}</div>
+        <div><button class="btn sm ghost" data-eval-del="${e.id}">Delete</button></div></li>`).join("")}</ul>` : `<p class="muted small">Every 👎 with a correction is saved here and re-checked on demand, so a fixed mistake stays fixed.</p>`}
+    </div>
+  </section>
+  <section class="panel"><div class="panel-h"><h2>Recent feedback</h2></div>
+    ${d.recent.length ? `<ul class="log">${d.recent.map((f) => `<li><div>${f.rating > 0 ? "👍" : "👎"} ${esc(f.question.slice(0, 140))}${f.comment ? `<div class="small muted">"${esc(f.comment)}"</div>` : ""}</div><div class="muted small">${esc(dateTime(f.created_at))}</div></li>`).join("")}</ul>` : `<p class="muted small">No feedback yet.</p>`}
   </section>`;
 }
 
@@ -648,7 +768,7 @@ function rules(d) {
 
 // ---------------- Activity ----------------
 function activity(d) {
-  const label = (a) => ({ edit_deal: "Edited deal", add_opportunity: "Added opportunity", add_brand: "Added brand", add_opportunity_version: "Opportunity stage set", create_or_override_campaign: "Campaign changed", update_campaign: "Campaign changed", set_invoice_terms: "Payment terms changed", set_setting: "Setting changed", set_rule: "Rule changed", create_task: "Task created", update_task: "Task updated", undo: "Undo", reset: "Workspace reset" }[a.action] || a.action);
+  const label = (a) => ({ edit_deal: "Edited deal", add_opportunity: "Added opportunity", add_brand: "Added brand", add_opportunity_version: "Opportunity stage set", create_or_override_campaign: "Campaign changed", update_campaign: "Campaign changed", set_invoice_terms: "Payment terms changed", set_setting: "Setting changed", set_rule: "Rule changed", create_task: "Task created", update_task: "Task updated", undo: "Undo", reset: "Workspace reset", plan_actuals: "2027 actuals logged", plan_actuals_clear: "2027 actuals cleared", plan_actuals_demo: "2027 demo weeks loaded" }[a.action] || a.action);
   const detail = (a) => {
     const x = a.after || {};
     if (a.entity === "ws_opportunity_history") return `${x.opportunity_id}: ${stageLabel(x.stage)} · proposed ${inr(x.proposed_value_inr)} · confirmed ${inr(x.confirmed_value_inr)} · effective ${dateLabel(x.effective_at)}`;
@@ -665,7 +785,7 @@ function activity(d) {
     <p class="muted small">Every change in your workspace is logged with before/after values. Copilot actions show "copilot+user" because a person approved them.</p>
     ${d.audit.length ? `<ul class="log">${d.audit.map((a) => `<li class="${a.undone ? "undone" : ""}">
       <div><b>${esc(label(a))}</b> <span class="muted small">by ${esc(a.actor)} · ${esc(dateTime(a.at))}</span><div class="small">${esc(detail(a))}</div></div>
-      ${a.undone ? badge("undone", "neutral") : ["undo", "reset"].includes(a.action) ? "" : `<button class="btn sm ghost" data-undo="${esc(a.id)}">Undo</button>`}</li>`).join("")}</ul>` : `<p class="muted">No changes yet. Edit a deal, a campaign or a rule, or approve a copilot proposal.</p>`}
+      ${a.undone ? badge("undone", "neutral") : ["undo", "reset", "plan_actuals", "plan_actuals_clear", "plan_actuals_demo"].includes(a.action) ? "" : `<button class="btn sm ghost" data-undo="${esc(a.id)}">Undo</button>`}</li>`).join("")}</ul>` : `<p class="muted">No changes yet. Edit a deal, a campaign or a rule, or approve a copilot proposal.</p>`}
   </div>`;
 }
 
@@ -737,6 +857,37 @@ function bindEvents() {
       state.forecastBusy = true; render();
       try { state.forecast = await api.forecast(state.ws, state.asOf); } catch (err) { toast(err.message, "err"); }
       state.forecastBusy = false; render(); return;
+    }
+    if (t.id === "p27-demo") {
+      try { await api.mutate(state.ws, "plan_actuals_demo", {}); toast("Demo weeks loaded (SIMULATED)", "ok"); await p27loadActuals(true); } catch (err) { toast(err.message, "err"); }
+      return;
+    }
+    if (t.id === "p27-clear") return confirmDialog("Clear 2027 actuals", "This deletes every week logged in this workspace.", async () => { await api.mutate(state.ws, "plan_actuals_clear", {}); toast("Actuals cleared", "ok"); await p27loadActuals(true); });
+    if (t.id === "p27-log") {
+      const next = Math.min(8, (state.p27.actuals?.weeks_logged || 0) + 1);
+      return modal("Log a week of 2027 results", p27logForm(next), async (v) => {
+        const week = Number(v.week_no);
+        const rows = P27.DEFAULTS.segments.map((g) => { const r = { week_no: week, segment: g.key }; for (const [k, val] of Object.entries(v)) if (k.startsWith(g.key + ".")) r[k.split(".")[1]] = Number(val || 0); return r; });
+        await api.mutate(state.ws, "plan_actuals", { rows });
+        toast(`Week ${week} saved`, "ok"); await p27loadActuals(true);
+      }, "Save week");
+    }
+    if (t.id === "p27-review-tasks") {
+      const L = state.p27.learned; if (!L) return;
+      const items = p27review(L, state.p27.rf).next;
+      for (const n of items) await api.mutate(state.ws, "task_upsert", { fields: { title: `[2027 week ${L.weeks + 1}] ${n}`.slice(0, 200), priority: "high", status: "todo", description: "From the weekly learning review (2027 plan tab)." } });
+      toast(`${items.length} task(s) created (see Tasks)`, "ok"); await load(); return;
+    }
+    if (t.dataset.askCopilot) { document.body.classList.add("chat-open"); window.dispatchEvent(new CustomEvent("gc-ask", { detail: t.dataset.askCopilot })); return; }
+    if (t.dataset.lesson) {
+      try { await api.mutate(state.ws, "lesson", { lesson_id: Number(t.dataset.lesson), decision: t.dataset.dec }); toast(t.dataset.dec === "activate" ? "Lesson applied to this workspace" : t.dataset.dec === "retire" ? "Lesson retired" : "Lesson dismissed", "ok"); await learnLoad(true); } catch (err) { toast(err.message, "err"); }
+      return;
+    }
+    if (t.dataset.evalDel) { try { await api.mutate(state.ws, "eval_delete", { eval_id: Number(t.dataset.evalDel) }); await learnLoad(true); } catch (err) { toast(err.message, "err"); } return; }
+    if (t.id === "run-evals") {
+      state.learn.running = true; render();
+      try { const r = await api.runEvals(state.ws); toast(`Ran ${r.ran} test(s): ${r.results.filter((x) => x.pass).length} passed`, "ok"); } catch (err) { toast(err.message, "err"); }
+      state.learn.running = false; await learnLoad(true); return;
     }
     if (t.dataset.p27) {
       state.p27.levers = state.p27.levers.map(() => t.dataset.p27 === "stretch");
