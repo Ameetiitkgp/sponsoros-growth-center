@@ -26,10 +26,11 @@ These map directly to RISA's own motion (lead, demo, proposal, contract, payment
 | Where | What to try |
 |---|---|
 | Header date picker / slider | Move from 28 Feb to 15 Mar to 20 Apr. Every tab recomputes as of that day (end of day IST). |
-| Overview | Headline progress vs the plan, cash before fest (SIMULATED), cash at risk, weekly trend, channel mix by value and hours. |
+| Overview | Headline progress vs the plan, cash before fest (SIMULATED), cash at risk, **This week's moves** (top cash actions ranked by ₹ at stake, each with a one-click task), weekly trend, channel mix. |
 | Campaigns | Per-campaign funnel and rule status (Scale / Change / Stop). Add or edit a campaign. |
 | Pipeline / Deals | Every opportunity with its state on that date. Edit a deal (e.g. raise Beardo O001 to ₹2.5L) and watch every metric update. |
 | Cash | Simulated payment ledger per deal: advance %, onboarding days, payment terms, expected date, before or after fest. Edit invoice terms per deal. |
+| Cash levers | What happens to cash before the fest if we require a 50% advance, cap terms at 15 days, collect vendor documents at signing, or renegotiate signed deals. Shows P50 now vs with levers and each lever's effect alone. Also a **forecast backtest**. |
 | Tasks | Team task board; tasks proposed by the copilot are tagged "from copilot". |
 | Rules | The scale / change / stop thresholds behind every campaign badge. Edit a threshold and statuses flip immediately. |
 | Activity | Audit trail of every change, each with Undo. |
@@ -100,6 +101,7 @@ Also on 15 Mar: 30 open opportunities worth ₹18,90,000, 65 brands with a posit
 | Value per team-hour | confirmed value / SIMULATED team hours (minutes per action are editable assumptions) |
 | Cash collected before fest | SIMULATED: payments dated before 12 Apr 2025 10:00 IST |
 | Cash at risk | SIMULATED: signed cash expected on or after fest opening |
+| Cash deadline (sign by) | SIMULATED: last day an open deal can sign for its first payment to land before the fest (fest date minus 1 day, onboarding, and terms unless there is an advance) |
 
 The copilot's `query_metric` tool exposes the same catalogue with filters (campaign, owner, industry, channel) and `group_by`, so answers and dashboard can never disagree.
 
@@ -137,8 +139,8 @@ Small samples are flagged (Wilson intervals, Beta shrinkage) instead of triggeri
 **Why function calling, not RAG, a knowledge graph or fine-tuning.** The data is structured, the maths must be exact, and reviewers will change data mid-test. RAG over text chunks would guess at numbers and go stale after an edit; a fine-tuned model would bake in old numbers. With function calling, the model chooses tools and writes prose, while Postgres computes every figure on the current workspace and date.
 
 **Flow.**
-1. **Router** (structured JSON) picks one or more agents, or marks the question out of scope. Short follow-ups ("and LinkedIn?") inherit the earlier topic.
-2. **Agents**, each with its own tool subset:
+1. **Router** picks which specialists the question needs. Clear questions are routed by keywords (no model call); ambiguous ones and short follow-ups ("and LinkedIn?") go to an LLM router that reads the history and can mark a question out of scope.
+2. **Specialists work in one shared loop** with the union of their tools and role instructions, so a "why are we behind and what should we do" question gets one combined answer instead of two agents repeating each other, with half the model calls. Each tool call is still attributed to its specialist in the trace.
    - *Growth Analyst*: KPIs, metric queries, funnel, campaign comparison, what changed between two dates, forecast, backtest.
    - *Collections Agent*: simulated ledger, cash at risk, who to chase first, effect of changed terms.
    - *Execution Agent*: turns findings into proposals (create task, pause or edit a campaign, change a deal). Nothing changes until the user clicks Approve; every approved change can be undone.
@@ -149,7 +151,21 @@ Small samples are flagged (Wilson intervals, Beta shrinkage) instead of triggeri
 
 **Tunable without redeploying.** Model order, thinking level, step limit, timeout and extra rules live in the `gc.copilot_config` table and are read every 20 s. Rules added after testing include: never present simulated cash as real, never compare signed value to a cash target, no repeated findings across agents, exact day counts relative to 12 Apr, and refuse to repeat unverified numbers a user asks it to claim.
 
-**Forecast.** Seeded Monte Carlo over open deals (stage win rates with Beta shrinkage, simulated payment timing), returns P10 / P50 / P90 cash before fest and the probability of hitting the base and stretch targets. A backtest from 1 Mar to 20 Apr uses only data available on 1 Mar.
+**Reliability (v5, after a burst test failed 2 of 6).** Google retired one backup model and rate-limits the free tier per model, so: (a) four models with separate quotas, with per-model cooldown after a 429/503 and automatic failover; (b) answers to the same question on unchanged data come from a cache keyed on the workspace's data version; (c) a daily usage cap protects cost; (d) progress streams to the browser (Server-Sent Events), so the user sees "Collections Agent: simulating cash levers" instead of a spinner. Result: a burst of 8 simultaneous questions now answers 8/8, all numbers verified, median about 3.5 s.
+
+**Forecast.** Seeded Monte Carlo over open deals (win probability per channel group from Beta(won+1, lost+1), simulated payment timing), returns P10 / P50 / P90 cash before fest and the probability of hitting the base and stretch targets. A backtest from 1 Mar to 20 Apr uses only data available on 1 Mar.
+
+**A modelling bug found in the audit, and the fix.** The first version used stage-to-win odds. Every resolved deal had passed through every stage, so all stages showed the same 81%, and the model gave 25 open cold deals (cold had won 1 of 5 by 15 Mar, and 0 of 33 by the end) the same odds as warm deals (12 of 12). The forecast now uses a win rate per channel group. Forecast backtest against the simulated cash actually collected before the fest (₹12.575L):
+
+| Forecast made on | P50 (channel model) | Error | Actual inside P10-P90? | Old pooled model P50 (error) |
+|---|---|---|---|---|
+| 1 Mar | ₹10.5L | -16.7% | no | ₹12.8L (+1.9%) |
+| 15 Mar | ₹13.8L | +9.9% | yes | ₹16.2L (+28.8%) |
+| 31 Mar | ₹12.6L | 0% | yes | ₹12.8L (+1.6%) |
+
+The channel model is much better at mid-season (15 Mar), when most open deals were cold. On 1 Mar it is too pessimistic and its band is too narrow, because cold had almost no resolved deals yet. We show both rather than hide the miss.
+
+**Cash levers (15 Mar, SIMULATED).** Today's policy gives P50 ₹13.9L before the fest. Requiring a 50% advance adds about ₹2.0L, capping terms at 15 days about ₹2.6L, and collecting vendor documents at signing about ₹1.3L. All three together, applied to signed deals too, give about ₹18.5L. So a realistic cash target is in the high teens of lakhs. The ₹30L placeholder is out of reach on this pipeline (0% probability), which is itself a Slide 1 insight.
 
 ## 9. Testing
 
@@ -199,14 +215,15 @@ Every tab checked at several dates with no console errors; deal edit and undo th
 
 ## 11. SQL migrations (in the Supabase project)
 
-`gc_01_source_and_base` (raw and deduplicated tables), `gc_02_workspace_overlays` (per-workspace edits, tasks, proposals, audit, settings, rules), `gc_03_snapshot_functions` (as-of logic), `gc_04_cash_facts_query` (simulated ledger, metric facts), `gc_05_metric_query` (metric engine and composites), `gc_06_kpis_rules_series` (KPIs, rules, weekly series, changes between dates), `gc_07_commands_undo` (validated commands with audit and generic undo), `gc_08_bootstrap_helpers`, `gc_09_perf_rules_weekly`, `gc_10_enable_pg_net`, `gc_11_test_harness` (`gc_test.call` for endpoint tests from SQL), `gc_12_copilot_config`.
+`gc_01_source_and_base` (raw and deduplicated tables), `gc_02_workspace_overlays` (per-workspace edits, tasks, proposals, audit, settings, rules), `gc_03_snapshot_functions` (as-of logic), `gc_04_cash_facts_query` (simulated ledger, metric facts), `gc_05_metric_query` (metric engine and composites), `gc_06_kpis_rules_series` (KPIs, rules, weekly series, changes between dates), `gc_07_commands_undo` (validated commands with audit and generic undo), `gc_08_bootstrap_helpers`, `gc_09_perf_rules_weekly`, `gc_10_enable_pg_net`, `gc_11_test_harness` (`gc_test.call` for endpoint tests from SQL), `gc_12_copilot_config`, `gc_13_channel_win_rates_sign_by_cache` (channel win rates in the pipeline, cash deadline per deal, copilot cache and usage cap).
 
 ## 12. Known limitations
 
 - **Cash is simulated.** The workbook has no payment data; every cash figure is a labelled model. In a real deployment the ledger would come from invoices and bank or Razorpay webhooks.
 - **Small samples.** 58 opportunities and 6 campaigns; rule statuses carry sample-size warnings.
 - **Team hours are assumed** from minutes per action, so value per hour is directional.
-- **Gemini free tier** can be rate-limited or busy (503). The function fails over across models; a busy answer can take 20-35 s.
+- **Gemini free tier** is rate-limited per model. Four models with failover and a cache absorb bursts (8/8 in testing), but a very heavy burst can still queue for 20-30 s. Enabling billing on the key removes this.
+- **Security advisor warnings** about function search_path are left as is on purpose: the `gc` schema is not exposed through the public API (only the server-side function reaches it), and pinning search_path on the SQL set-returning functions would stop Postgres from inlining them and slow every dashboard load.
 - **No login.** Workspaces are isolated by an unguessable id, fine for a demo, not for production.
 - The cash target defaults (₹30L base / ₹45L stretch) are placeholders to be replaced by the Slide 1 model.
 
