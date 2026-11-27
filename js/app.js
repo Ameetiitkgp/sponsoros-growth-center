@@ -151,7 +151,7 @@ function overview(d) {
   }));
   const headline = k.confirmed_deals >= k.confirmed_partnerships_goal
     ? `On target: ${k.confirmed_deals} of ${k.confirmed_partnerships_goal} partnerships confirmed`
-    : `${k.confirmed_partnerships_goal - k.confirmed_deals} partnerships short of the ${k.target_version.toLowerCase()} goal`;
+    : `${k.confirmed_deals} of ${k.confirmed_partnerships_goal} partnerships signed, ${k.confirmed_partnerships_goal - k.confirmed_deals} still needed`;
   return `
   <section class="hero">
     <div>
