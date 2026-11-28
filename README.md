@@ -278,6 +278,30 @@ Stress test 27 Nov: 24 questions in bursts of 6 (all answered, all numbers verif
 
 Bugs found by these tests and fixed: a follow-up marked out of scope, simulated cash presented as real, signed value compared to a cash target, duplicate answers from two agents, a wrong day count, and a claim of "no duplicates". Each fix is a rule in `gc.copilot_config` or a code change in `agents.ts`.
 
+### Growth-analyst test (28 Nov)
+
+24 questions a growth analyst would ask, each graded against ground truth computed directly in SQL (not by the copilot). The number checker already catches invented numbers; this test looks for answers that are numerically "verified" but analytically wrong.
+
+| Round | Correct and well framed | Correct numbers, misleading or incomplete | Wrong |
+|---|---|---|---|
+| v8 (first pass) | 14 | 8 | 2 |
+| v11 (final) | 22 | 2 (minor) | 0 |
+
+Root causes found and fixed:
+
+| Problem | Example | Fix |
+|---|---|---|
+| Weekly pace read from the wrong date | "accelerating" based on the week deals were created, not confirmed | `weekly_trend` tool (confirmation week, partial-week flag), rule 33 |
+| Win rate counts invented | "17 lost or withdrawn, 17 open" (truth: 4 lost, 30 open) | `win_rates` tool returns won / lost / withdrawn / open per group, rule 27 |
+| Ranking turned into advice | Recommended Past Conversation Revival for meetings per 100 sends (0 deals from 7 meetings) | Rule 34, analyst can run `evaluate_rules` |
+| Person judged on deal ownership only | Kabir Shah owns 0 deals but his campaigns feed 27 opportunities | Rule 29 |
+| Deal lists without values or with a confusing brand | Beardo "lost" while the ₹2L Beardo deal stays confirmed | `changes_between` adds value, created-in-period and same-brand flags, rule 32 |
+| Cash and in-kind mixed | Confirmed value reported as one number | Rule 31 |
+| Claimed a proposal that was never drafted | "I have proposed stopping the campaign" with no approval card | Code guard removes the claim when no proposal exists |
+| Raw sections leaked into the answer | "final_answer(...)", "ASSUMPTIONS", "There are no gaps" | `cleanAnswer()` |
+
+Still minor: the reply-rate answer sometimes gives only the reply rate (39.2%) without the positive rate (14.9%), and one answer repeats its evidence and follow-up questions as plain bullets.
+
 ### Frontend
 Every tab checked at several dates with no console errors; deal edit and undo through the UI; chat answer cards, proposal Approve / Edit / Reject / Undo; mobile layout (chat becomes a drawer).
 
@@ -291,7 +315,7 @@ Every tab checked at several dates with no console errors; deal edit and undo th
 
 ## 11. SQL migrations (in the Supabase project)
 
-`gc_01_source_and_base` (raw and deduplicated tables), `gc_02_workspace_overlays` (per-workspace edits, tasks, proposals, audit, settings, rules), `gc_03_snapshot_functions` (as-of logic), `gc_04_cash_facts_query` (simulated ledger, metric facts), `gc_05_metric_query` (metric engine and composites), `gc_06_kpis_rules_series` (KPIs, rules, weekly series, changes between dates), `gc_07_commands_undo` (validated commands with audit and generic undo), `gc_08_bootstrap_helpers`, `gc_09_perf_rules_weekly`, `gc_10_enable_pg_net`, `gc_11_test_harness` (`gc_test.call` for endpoint tests from SQL), `gc_12_copilot_config`, `gc_13_channel_win_rates_sign_by_cache` (channel win rates in the pipeline, cash deadline per deal, copilot cache and usage cap), `gc_14_validation_hardening`, `gc_15_learning` (feedback, lessons, regression tests, 2027 weekly actuals; SQL in `backend/sql/`), `gc_16_demo_fix_router_brands`.
+`gc_01_source_and_base` (raw and deduplicated tables), `gc_02_workspace_overlays` (per-workspace edits, tasks, proposals, audit, settings, rules), `gc_03_snapshot_functions` (as-of logic), `gc_04_cash_facts_query` (simulated ledger, metric facts), `gc_05_metric_query` (metric engine and composites), `gc_06_kpis_rules_series` (KPIs, rules, weekly series, changes between dates), `gc_07_commands_undo` (validated commands with audit and generic undo), `gc_08_bootstrap_helpers`, `gc_09_perf_rules_weekly`, `gc_10_enable_pg_net`, `gc_11_test_harness` (`gc_test.call` for endpoint tests from SQL), `gc_12_copilot_config`, `gc_13_channel_win_rates_sign_by_cache` (channel win rates in the pipeline, cash deadline per deal, copilot cache and usage cap), `gc_14_validation_hardening`, `gc_15_learning` (feedback, lessons, regression tests, 2027 weekly actuals; SQL in `backend/sql/`), `gc_16_demo_fix_router_brands`, `gc_17` to `gc_20` (input caps, analyst-quality rules 26 to 35, richer change log; SQL in `backend/sql/gc_16_to_20_stress_fixes.sql`).
 
 ## 12. Known limitations
 

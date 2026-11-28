@@ -104,6 +104,8 @@ export const DECLS: Record<string, Row> = {
   plan_cash_levers: { name: "plan_cash_levers", description: "What-if planner for CASH BEFORE FEST: simulate policy levers (require an advance %, cap payment terms, collect vendor docs at signing to cap onboarding days, renegotiate already-signed deals, revive stale deals). Returns P50 now vs with levers, probability of hitting the base target, and each lever's effect alone. SIMULATED.", parameters: { type: "OBJECT", properties: { advance_pct_min: N("minimum advance % to require (0-100)"), max_terms_days: N("cap on payment terms in days"), onboarding_days_max: N("max vendor onboarding days if documents are collected at signing"), apply_to_signed: { type: "BOOLEAN", description: "also renegotiate signed unpaid deals" }, revive_stale: { type: "BOOLEAN", description: "re-engage deals idle >14 days" }, as_of: ASOF } } },
   forecast_backtest: { name: "forecast_backtest", description: "How accurate is the cash forecast? Forecasts made at past dates (no leakage) vs the simulated cash actually collected before the fest, plus the error of the older pooled (one win rate for all deals) model.", parameters: { type: "OBJECT", properties: { dates: { type: "ARRAY", items: S("YYYY-MM-DD"), description: "1-5 forecast dates, default 2025-03-01, 2025-03-15, 2025-03-31" } } } },
   get_plan_actuals: { name: "get_plan_actuals", description: "Bengaluru 2027 plan: weekly actuals logged so far (warm intros, cold prospects worked, inbound leads, wins by channel, signed value, advance and cash collected, by segment), totals, simple learning reads (intros per person-week, advance share, win counts vs plan) and the plan's model outputs. Use for any question about how the 2027 campaign is going or for a weekly learning review.", parameters: { type: "OBJECT", properties: {} } },
+  win_rates: { name: "win_rates", description: "Win rate table for any question about win rate, close rate or which channel/campaign/owner closes best: per group won, lost, withdrawn, still open, win rate of DECIDED deals (won / (won+lost+withdrawn)) and conversion of ALL opportunities (won / all), with totals. Counts come straight from the data; quote them, never re-add them.", parameters: { type: "OBJECT", properties: { group_by: S("channel_group | channel | campaign | owner | industry (default channel_group)"), filters: FILTERS, as_of: ASOF } } },
+  weekly_trend: { name: "weekly_trend", description: "Week-by-week series up to the dashboard date (weeks end on Sunday; the last week may be partial): cumulative and NEW-this-week confirmed deals (counted by confirmation date), confirmed value, cash-type value, qualified brands, positive-reply brands, meetings held, outreach sends and SIMULATED cash collected, plus the goal in force. Use for pace, trend, acceleration or slowdown questions.", parameters: { type: "OBJECT", properties: { as_of: ASOF } } },
   evaluate_rules: { name: "evaluate_rules", description: "Slide 3 decision rules evaluated live per campaign: value vs scale/stop thresholds, sample vs minimum, status scale|change|stop|insufficient_sample and recommended action.", parameters: { type: "OBJECT", properties: { as_of: ASOF, campaign: S("optional campaign id or name") } } },
   simulate_reallocation: { name: "simulate_reallocation", description: "What-if: move team hours per week from one campaign to another until fest. Uses value per team-hour with small-sample shrinkage and diminishing returns; returns expected incremental confirmed value and cash. SIMULATED hours.", parameters: { type: "OBJECT", properties: { from_campaign: S("campaign id or name"), to_campaign: S("campaign id or name"), hours_per_week: N("hours moved per week"), as_of: ASOF }, required: ["from_campaign", "to_campaign", "hours_per_week"] } },
   backtest: { name: "backtest", description: "No-leakage backtest: rule statuses using ONLY data up to decision_date, then what each campaign actually produced between decision_date and outcome_date. Use to judge whether early signals were right.", parameters: { type: "OBJECT", properties: { decision_date: S("YYYY-MM-DD"), outcome_date: S("YYYY-MM-DD") }, required: ["decision_date", "outcome_date"] } },
@@ -123,9 +125,9 @@ export const DECLS: Record<string, Row> = {
 };
 
 export const AGENT_TOOLS: Record<string, string[]> = {
-  analyst: ["list_entities", "get_kpis", "get_plan_actuals", "query_metric", "compare_dates", "conversion_rate", "list_records", "what_changed", "stage_outcomes", "get_assumptions", "final_answer"],
-  collections: ["list_entities", "get_kpis", "get_plan_actuals", "cash_ledger", "pipeline_feasibility", "forecast_cash", "plan_cash_levers", "forecast_backtest", "list_records", "query_metric", "get_assumptions", "final_answer"],
-  execution: ["list_entities", "get_kpis", "get_plan_actuals", "evaluate_rules", "simulate_reallocation", "plan_cash_levers", "backtest", "conversion_rate", "query_metric", "list_records", "list_tasks", "get_assumptions", "propose_task", "propose_deal_update", "propose_campaign_update", "propose_rule_update", "final_answer"],
+  analyst: ["list_entities", "get_kpis", "win_rates", "evaluate_rules", "weekly_trend", "get_plan_actuals", "query_metric", "compare_dates", "conversion_rate", "list_records", "what_changed", "stage_outcomes", "get_assumptions", "final_answer"],
+  collections: ["list_entities", "get_kpis", "weekly_trend", "get_plan_actuals", "cash_ledger", "pipeline_feasibility", "forecast_cash", "plan_cash_levers", "forecast_backtest", "list_records", "query_metric", "get_assumptions", "final_answer"],
+  execution: ["list_entities", "get_kpis", "win_rates", "weekly_trend", "get_plan_actuals", "evaluate_rules", "simulate_reallocation", "plan_cash_levers", "backtest", "conversion_rate", "query_metric", "list_records", "list_tasks", "get_assumptions", "propose_task", "propose_deal_update", "propose_campaign_update", "propose_rule_update", "final_answer"],
 };
 
 // ---------- executors ----------
@@ -152,7 +154,8 @@ export async function runTool(name: string, a: Row, ctx: Ctx, proposals: Row[]):
       const f = await resolveFilters(ws, a.filters);
       let rows = await metric(ws, d, a.metric, g, f);
       if (a.top) rows = rows.slice(0, Math.max(1, Math.min(50, Number(a.top))));
-      return { metric: a.metric, definition: def.definition, unit: def.unit, provenance: def.provenance, as_of: d, group_by: g, filters: f, rows: trimIds(rows) };
+      return { metric: a.metric, definition: def.definition, unit: def.unit, provenance: def.provenance, as_of: d, group_by: g, filters: f, rows: trimIds(rows),
+        ...(g === "week" || g === "month" ? { note: "Opportunity metrics grouped by week/month use the week the opportunity was CREATED (cohort view), not when it was confirmed. For pace of confirmations use weekly_trend." } : {}) };
     }
     case "compare_dates": {
       const dates: string[] = (a.dates ?? []).slice(0, 8).map((x: string) => checkDate(x, "date"));
@@ -273,6 +276,34 @@ export async function runTool(name: string, a: Row, ctx: Ctx, proposals: Row[]):
         ],
         note: weeks ? "Wins lag the work by the sales cycle (about 2-5 weeks by segment), so early conversion reads understate the true rate; the 2027 plan tab adjusts for this." : "No 2027 actuals logged yet in this workspace. The team logs them weekly in the 2027 plan tab (a SIMULATED demo can be loaded there).",
       };
+    }
+    case "win_rates": {
+      const d = asOf(ctx, a);
+      const g = ["channel_group", "channel", "campaign", "owner", "industry"].includes(a.group_by) ? a.group_by : "channel_group";
+      const f = await resolveFilters(ws, a.filters);
+      const [won, lost, wd, all] = await Promise.all(["confirmed_deals", "lost_deals", "withdrawn_deals", "opportunities"].map((m) => metric(ws, d, m, g, f)));
+      const val = (rows: Row[], k: string) => Number(rows.find((x) => x.group_key === k)?.value ?? 0);
+      const rows = all.map((r) => {
+        const w = val(won, r.group_key), l = val(lost, r.group_key), x = val(wd, r.group_key), n = Number(r.value), decided = w + l + x;
+        return { group: r.group_label ?? r.group_key, won: w, lost: l, withdrawn: x, open: n - decided, opportunities: n,
+          win_rate_decided: decided ? round(w / decided, 4) : null, conversion_all: n ? round(w / n, 4) : null, small_sample: decided < 10 };
+      }).sort((p, q) => q.won - p.won);
+      const t = rows.reduce((s, r) => ({ won: s.won + r.won, lost: s.lost + r.lost, withdrawn: s.withdrawn + r.withdrawn, open: s.open + r.open, opportunities: s.opportunities + r.opportunities }), { won: 0, lost: 0, withdrawn: 0, open: 0, opportunities: 0 });
+      const td = t.won + t.lost + t.withdrawn;
+      return { as_of: d, group_by: g, filters: f, rows, totals: { ...t, win_rate_decided: td ? round(t.won / td, 4) : null, conversion_all: t.opportunities ? round(t.won / t.opportunities, 4) : null },
+        note: "win_rate_decided ignores open deals; conversion_all counts open deals as not won yet. A group with few decided deals is too early to judge." };
+    }
+    case "weekly_trend": {
+      const d = asOf(ctx, a);
+      const [w] = await readOnly((tx) => tx`select gc.weekly_series(${ws}, ${d}::date) w`);
+      const rows = ((num((w as Row).w) ?? []) as Row[]).sort((x, y) => String(x.week_end).localeCompare(String(y.week_end)));
+      const keys = ["confirmed_deals", "confirmed_value", "cash_type_value", "qualified_brands", "positive_reply_brands", "meetings_held", "outreach_sent", "sim_cash_collected_before_fest"];
+      const weeks = rows.map((r, i) => {
+        const o: Row = { week_end: r.week_end, partial_week: i === rows.length - 1 && new Date(`${d}T00:00:00Z`).getUTCDay() !== 0, confirmed_goal: r.confirmed_goal, qualified_goal: r.qualified_goal };
+        for (const k of keys) { o[k] = Number(r[k] ?? 0); o[`new_${k}`] = Number(r[k] ?? 0) - Number(rows[i - 1]?.[k] ?? 0); }
+        return o;
+      });
+      return { as_of: d, weeks, note: "Cumulative values at each week end; new_* = added during that week (confirmations counted by confirmation date). sim_cash_* is SIMULATED. The last week may be partial if the dashboard date is not a Sunday." };
     }
     case "evaluate_rules": {
       const d = asOf(ctx, a);

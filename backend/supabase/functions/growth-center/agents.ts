@@ -249,8 +249,14 @@ export async function chat(ctx: Ctx, message: string, history: Row[], emit?: Emi
     repaired = true;
   }
   const f = run.final ?? {};
+  let answer = cleanAnswer(String(f.answer ?? ""));
+  // rule 8 guard: the model may say it proposed/created something without calling a propose_* tool
+  const claimRe = /[^.\n]*(?:\bI(?: have|'ve)?\s+(?:also\s+)?(?:proposed|drafted|created|assigned|submitted|raised|logged)\b|\b(?:a |the )?(?:proposal|task|change)s? (?:has|have) been (?:created|proposed|drafted|submitted)\b)[^.\n]*\.?/gi;
+  if (!proposals.length && answer.search(claimRe) >= 0) {
+    answer = answer.replace(claimRe, "").replace(/\n{3,}/g, "\n\n").trim() + "\n\nNo change has been drafted yet. Ask me to propose it and an approval card will appear.";
+  }
   return {
-    answer: String(f.answer ?? ""), agents: r.agents.map((a) => AGENT_LABEL[a]), refusal_type: normRefusal(f.refusal_type),
+    answer, agents: r.agents.map((a) => AGENT_LABEL[a]), refusal_type: normRefusal(f.refusal_type),
     evidence: f.evidence ?? [], assumptions: dedupe(f.assumptions ?? []), gaps: [...new Set((f.gaps ?? []) as string[])], follow_ups: [...new Set((f.follow_ups ?? []) as string[])].slice(0, 3),
     proposals: proposals.map((p) => ({ proposal_id: p.proposal_id, kind: p.kind, payload: p.payload, rationale: p.rationale, status: p.status })),
     trace: run.trace, verification: { ...v, repaired }, route: r, model: run.model, as_of: ctx.asOf, ms: Date.now() - t0, lessons_applied: lessons.length,
@@ -296,6 +302,24 @@ Pass only if the new answer satisfies the user's requirement. Give a one-sentenc
   const { data } = await gemini({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", responseSchema: JUDGE_SCHEMA } }, "router");
   const out = JSON.parse(data.candidates?.[0]?.content?.parts?.map((p: Row) => p.text ?? "").join("") ?? "{}");
   return { pass: !!out.pass, reason: String(out.reason ?? "").slice(0, 400) };
+}
+
+/** Models sometimes write the final_answer call or the evidence/gaps sections as plain text: keep only the answer itself. */
+function cleanAnswer(t: string): string {
+  let s = t.trim();
+  const fa = s.indexOf("final_answer(");
+  if (fa >= 0) {
+    const m = s.slice(fa).match(/answer\s*=\s*(["'])([\s\S]*?)\1\s*,\s*(?:evidence|assumptions|gaps|follow_ups|refusal_type)\s*=/);
+    s = m ? m[2] : s.slice(0, fa);
+    s = s.replace(/\\n/g, "\n").replace(/\\"/g, '"').trim();
+  }
+  // trailing sections, with or without a colon ("Evidence:", "ASSUMPTIONS", "## Gaps")
+  const cut = s.search(/\n\s*(?:#+\s*)?(evidence|assumptions|gaps|follow[- _]?ups|sources)\s*(?::|\n|$)/i);
+  if (cut > 40) s = s.slice(0, cut).trim();
+  // filler lines that carry no information
+  s = s.split("\n").filter((l) => !/^\s*[-*]?\s*(no additional findings|there are no (data )?gaps[^.\n]*|no gaps)\.?\s*$/i.test(l)).join("\n").trim();
+  s = s.replace(/^\s*final answer\s*:\s*/i, "").replace(/\*\*/g, "");
+  return s || t.trim();
 }
 
 function normRefusal(x: unknown) {
