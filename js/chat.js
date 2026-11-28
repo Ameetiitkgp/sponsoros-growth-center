@@ -42,12 +42,21 @@ async function send(text) {
   busy = true; renderChat(); tick();
   try {
     pending.steps = [];
-    const resp = await api.chat(state.ws, state.asOf, text, history, (ev) => {
+    const onEv = (ev) => {
       if (ev.type === "route") pending.agents = ev.agents;
       const line = ev.type === "tool" ? `${ev.agent}: ${ev.text}` : ev.text;
       if (line && pending.steps[pending.steps.length - 1] !== line) pending.steps.push(line);
       renderPending();
-    });
+    };
+    let resp;
+    try { resp = await api.chat(state.ws, state.asOf, text, history, onEv); }
+    catch (e) {
+      // free-tier model limits clear within seconds: wait once and retry automatically before showing an error
+      if (!/busy|unavailable|rate limit|Too many/i.test(e.message || "")) throw e;
+      onEv({ type: "status", text: "AI models are busy, retrying in 8 seconds…" });
+      await new Promise((r) => setTimeout(r, 8000));
+      resp = await api.chat(state.ws, state.asOf, text, history, onEv);
+    }
     Object.assign(pending, { pending: false, resp });
     if (resp.proposals?.length) toast(`${resp.proposals.length} proposal(s) ready for your approval`, "ok");
   } catch (e) {

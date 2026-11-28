@@ -113,9 +113,13 @@ async function mutate(ws: string, op: string, a: Row) {
       const [r] = await sql`select gc.cmd_feedback(${ws}, ${s(a.question, 2000)}, ${s(a.answer, 4000)}, ${asOf}::date, ${rating}, ${s(a.comment, 600)}, ${sql.json(meta)}) r`;
       const out: Row = { ...(r.r as Row) };
       if (rating === -1 && String(a.comment ?? "").trim().length >= 5) {
-        const lesson = await distillLesson(String(a.question ?? ""), String(a.answer ?? ""), String(a.comment));
-        if (lesson) { const [l] = await sql`select gc.cmd_lesson_add(${ws}, ${out.feedback_id}::bigint, ${lesson}) l`; out.lesson = l.l; }
-        else out.lesson = null;
+        const d = await distillLesson(String(a.question ?? ""), String(a.answer ?? ""), String(a.comment));
+        if (d.lesson) { const [l] = await sql`select gc.cmd_lesson_add(${ws}, ${out.feedback_id}::bigint, ${d.lesson}) l`; out.lesson = l.l; }
+        else {
+          out.lesson = null;
+          // a correction that tries to change the rules is not a valid expectation either: drop its regression test
+          if (d.unsafe && out.eval_id) { await sql`delete from gc.copilot_evals where id = ${out.eval_id}::bigint and ws = ${ws}`; await sql`update gc.copilot_feedback set status = 'dismissed' where id = ${out.feedback_id}::bigint`; out.eval_id = null; out.note = "Correction not saved as a lesson or test: it asked the copilot to break its rules."; }
+        }
       }
       return out;
     }
@@ -131,6 +135,7 @@ async function mutate(ws: string, op: string, a: Row) {
     case "reset": { const [r] = await sql`select gc.cmd_reset(${ws}) r`; return r.r; }
     case "decide": {
       if (!["approve", "reject", "undo"].includes(a.decision)) throw new UserError("decision must be approve, reject or undo");
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(a.proposal_id ?? ""))) throw new UserError("proposal_id is not valid");
       const [r] = await sql`select gc.cmd_decide(${ws}, ${s(a.proposal_id, 40)}::uuid, ${a.decision}, ${a.payload ? sql.json(a.payload) : null}) r`;
       return r.r;
     }
@@ -143,7 +148,7 @@ Deno.serve(async (req) => {
   try {
     if (req.method === "GET") {
       const [r] = await sql`select count(*)::int as interactions from gc.interactions`;
-      return json({ ok: true, service: "sponsoros-growth-center", interactions: r.interactions, llm_configured: !!Deno.env.get("GEMINI_API_KEY"), version: "v7", time: new Date().toISOString() });
+      return json({ ok: true, service: "sponsoros-growth-center", interactions: r.interactions, llm_configured: !!Deno.env.get("GEMINI_API_KEY"), version: "v8", time: new Date().toISOString() });
     }
     if (req.method !== "POST") return json({ error: "Use POST" }, 405);
     const text = await req.text();
@@ -202,6 +207,8 @@ Deno.serve(async (req) => {
     const msg = (e as Error)?.message ?? String(e);
     // Postgres RAISE EXCEPTION messages from gc.cmd_* are user-facing validation errors
     if ((e as Row)?.severity === "ERROR" && (e as Row)?.code === "P0001") return json({ error: msg }, 400);
+    // malformed values that reached Postgres (bad uuid/date/number, check or not-null constraint) are input errors, not server errors
+    if (["22P02", "22003", "22007", "22008", "23502", "23514"].includes(String((e as Row)?.code ?? ""))) return json({ error: "Invalid input: a value is malformed or out of range." }, 400);
     console.error("growth-center error", msg);
     return json({ error: msg.startsWith("LLM unavailable") ? "The AI model is temporarily unavailable (rate limit or outage). Dashboard data still works; please retry shortly." : "Server error. Please retry." , detail: msg.slice(0, 300) }, msg.startsWith("LLM unavailable") ? 503 : 500);
   }
