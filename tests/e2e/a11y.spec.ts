@@ -8,7 +8,7 @@ test.describe("accessibility and mobile", () => {
     await waitLoaded(page);
     const res = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
     const bad = res.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
-    expect(bad.map((v) => `${v.id}: ${v.nodes.length} node(s) - ${v.help}`)).toEqual([]);
+    expect(bad.map((v) => `${v.id}: ${v.nodes.length} node(s) - ${v.help} :: ${v.nodes.map((n) => n.target.join(' ') + ' ' + (n.any[0]?.message ?? '')).join(' | ')}`)).toEqual([]);
   });
 
   test("A2 keyboard: tabs are reachable and the page has one h1-level landmark structure", async ({ page }) => {

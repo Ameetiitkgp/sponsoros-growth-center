@@ -67,7 +67,7 @@ test.describe("reviewer journeys (live)", () => {
     const a = freshWs("iso-a"), b = freshWs("iso-b");
     const base = await post(request, { action: "bootstrap", ws: a, as_of: AS_OF });
     const n0 = base.json.opportunities.length;
-    const add = await post(request, { action: "mutate", ws: a, op: "add_opportunity", idem: "iso-test-0001", args: { brand_name: "Isolation Probe Co", campaign_id: base.json.campaigns[0].campaign_id, support_type: "cash", stage: "outreach_sent", proposed_value_inr: 1000, effective_date: AS_OF } });
+    const add = await post(request, { action: "mutate", ws: a, op: "add_opportunity", idem: "iso-test-0001", args: { brand_name: "Isolation Probe Co", campaign_id: base.json.campaigns[0].campaign_id, owner_id: "T01", support_type: "cash", stage: "prospecting", proposed_value_inr: 1000, effective_date: AS_OF } });
     expect(add.status).toBe(200);
     const ra = await post(request, { action: "bootstrap", ws: a, as_of: AS_OF });
     const rb = await post(request, { action: "bootstrap", ws: b, as_of: AS_OF });
@@ -81,7 +81,7 @@ test.describe("reviewer journeys (live)", () => {
     const ws = freshWs("idem");
     const base = await post(request, { action: "bootstrap", ws, as_of: AS_OF });
     const n0 = base.json.opportunities.length;
-    const body = { action: "mutate", ws, op: "add_opportunity", idem: "idem-retry-0001", args: { brand_name: "Idempotency Probe", campaign_id: base.json.campaigns[0].campaign_id, support_type: "cash", stage: "outreach_sent", proposed_value_inr: 1000, effective_date: AS_OF } };
+    const body = { action: "mutate", ws, op: "add_opportunity", idem: "idem-retry-0001", args: { brand_name: "Idempotency Probe", campaign_id: base.json.campaigns[0].campaign_id, owner_id: "T01", support_type: "cash", stage: "prospecting", proposed_value_inr: 1000, effective_date: AS_OF } };
     const rs = [];
     for (let i = 0; i < 4; i++) rs.push(await post(request, body));
     expect(rs.every((r) => r.status === 200)).toBeTruthy();
