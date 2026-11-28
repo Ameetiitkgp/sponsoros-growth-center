@@ -1,0 +1,50 @@
+name: E2E (Playwright, live reviewer URL)
+
+# Runs the reviewer journeys against the deployed site and backend, on GitHub's servers.
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths: ["js/**", "css/**", "index.html", "tests/**", "playwright.config.ts", "backend/supabase/functions/**"]
+  schedule:
+    - cron: "41 3 * * *"
+
+concurrency: { group: e2e, cancel-in-progress: true }
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - run: npm install --no-audit --no-fund
+      - run: npx playwright install --with-deps chromium
+      - name: Wait for the Pages deploy of this commit (push runs only)
+        if: github.event_name == 'push'
+        run: sleep 60
+      - name: Run suite (desktop journeys, failure injection, accessibility, mobile)
+        run: npx playwright test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-report
+          path: |
+            e2e-results.json
+            playwright-report
+            test-results
+          retention-days: 14
+
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Scan full history for secrets and confidential data
+        run: |
+          set -e
+          pat='(AIza[0-9A-Za-z_-]{30,}|sb_secret_[A-Za-z0-9_-]{10,}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}|postgres(ql)?://[^[:space:]"]+:[^[:space:]"@]+@|-----BEGIN [A-Z ]*PRIVATE KEY-----|sk-[A-Za-z0-9]{32,}|ghp_[A-Za-z0-9]{30,}|service_role)'
+          if git grep -nIE "$pat" $(git rev-list --all) -- . ':!.github/workflows/e2e.yml' ':!backend/supabase/tests/ops_test.ts' | head -20 | grep .; then echo "Possible secret found"; exit 1; fi
+          if git ls-files | grep -Ei '\.(xlsx|csv|parquet|sqlite)$|sponsor.?dataset'; then echo "Dataset-like file is tracked"; exit 1; fi
+          echo "No secrets or dataset files in history"

@@ -216,7 +216,7 @@ function answerCard(m, idx) {
   const gaps = (r.gaps || []).map((g) => `<li>${esc(g)}</li>`).join("");
   const trace = (r.trace || []).map((t) => `<li><code>${esc(t.agent)} → ${esc(t.tool)}</code> <span class="muted small">${esc(t.ms)} ms${t.ok ? "" : " · failed: " + esc(t.error)}</span><div class="small mono">${esc(JSON.stringify(t.args))}</div></li>`).join("");
   return `<div class="msg bot">
-    <div class="meta">${(r.agents || []).map((a) => badge(a, "agent")).join(" ")} ${r.refusal_type ? badge(r.refusal_type.replace(/_/g, " "), "bad", "The copilot is telling you what the data cannot support") : ""} ${vb}</div>
+    <div class="meta">${(r.agents || []).map((a) => badge(a, "agent")).join(" ")} ${r.refusal_type ? badge(r.refusal_type.replace(/_/g, " "), "bad", "The copilot is telling you what the data cannot support") : ""} ${r.degraded ? badge("AI offline: dashboard KPIs only", "assume", "The AI model is unavailable, so this answer is read straight from the dashboard numbers") : ""} ${vb}</div>
     <div class="answer">${esc(r.answer || "").replace(/\*\*([^*<]{1,200})\*\*/g, "<b>$1</b>").replace(/\n/g, "<br>")}</div>
     ${props}
     ${ev ? `<details><summary>Evidence (${(r.evidence || []).length})</summary><ul class="small">${ev}</ul></details>` : ""}
