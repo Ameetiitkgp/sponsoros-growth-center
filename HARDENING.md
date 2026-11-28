@@ -91,27 +91,52 @@ Verified live: `provenance.classes` = DATASET, SIMULATED, FORECAST, USER_ENTERED
 - Full git history scan (all commits, keys, JWTs, DB URLs, private keys): 0 matches; the scan now runs in CI on every push and daily. No dataset files are tracked.
 - The only secret is `GEMINI_API_KEY` (Supabase function secret). The browser holds none.
 - By design the public API serves dataset-derived facts for the (fictional) event to anyone with a workspace id. Raw dataset tables in `src` are not exposed.
-- DB: RLS on all `gc` tables, privileges revoked from anon/authenticated. Advisors: 39 INFO "RLS enabled, no policy" (intended deny-all) and 1 WARN `pg_net` in `public` (needed by the test harness).
+- DB: RLS on all `gc` tables, privileges revoked from anon/authenticated. Advisors re-run after gc_23 (28 Nov 2026): 39 INFO "RLS enabled, no policy" (intended deny-all), 33 WARN `function_search_path_mutable` (down from 62; all are read-only SECURITY INVOKER helpers left unpinned on purpose, see section 4; every write path is pinned) and 1 WARN `pg_net` in `public` (needed by the test harness).
 
-## 9. Reproducibility
+## 9. Reproducibility (clean-environment rebuild, measured)
+
+`backend/sql/replay_local.sh` rebuilds the whole database from the repo on a plain PostgreSQL 16 server (no Supabase) and runs the golden check. It was run from an empty cluster, twice (once step by step, once as the script), and passed 8 of 8 golden rows. The dataset itself is confidential and is not in the repo: the script takes it from `SRC_DIR`.
+
+What the rebuild compared against the live database (all identical unless stated):
+
+| Check | Result |
+|---|---|
+| 10 base tables (team, brands, contacts, interactions, qualification, opportunities, opportunity history, targets, activations, event): row counts and an md5 over every row | 10 of 10 identical (interactions 950 of 953 raw, opportunity history 228 of 230, qualification 433 of 434, after de-duplication) |
+| `gc` and `public` function definitions (md5 of `pg_get_functiondef`) | 66 of 67 identical at first; the 1 difference (`gc.llm_breaker_check`) was a comment only and the repo file was aligned, after which its md5 matches live (3468ec65...) |
+| Structure: 36 tables with RLS flag, 48 indexes, 11 triggers, 78 constraints | identical (md5 over the sorted names) |
+| Configuration seed: `gc.settings_default` (14 rows), `gc.copilot_config` (9 rows) | identical after loading `backend/sql/seed/gc_seed_live_config.sql` |
+| Function outputs for a fresh workspace at 28 Feb, 15 Mar and 20 Apr 2025: KPIs, weekly series, campaign table, rules, pipeline, cash, win rates (7 outputs x 3 dates) | 21 of 21 md5 hashes identical to live |
+| Golden numbers on the rebuilt database | 17 deals, Rs 15,05,000, 55 qualified brands, 243 sends at 15 Mar 2025, plus the 5 other dates and the 950 of 953 de-duplication: 8 of 8 true |
+| Backup and restore (`pg_dump -Fc` 288 KB, `pg_restore` into a new database) | golden check 8 of 8 on the restored copy; table hashes identical to the source |
+| gc_23 rollback (`rollback/gc_23_down.sql`) in a transaction that was rolled back | unpinned functions 33 to 0 inside the transaction, golden values still correct, back to 33 after `rollback` |
+| gc_22 rollback | executed earlier in a rolled-back transaction (removed 5 tables, 8 functions, 11 triggers, 1 constraint; all restored) |
+
+Defects that the clean rebuild found (and that a review of the live database alone could not):
+
+1. **gc_22 could not run on an empty database.** `gc.ops_health` (section 3 of the file) read `gc.llm_log`, which the file created later (section 4). Live never failed because the tables already existed. Fixed by moving the function below the tables; the live function is unchanged (same md5).
+2. **The step that fills the `gc.*` base tables from `src.*` was never saved.** It had been run by hand. Reconstructed as `migrations/gc_01b_load_from_src.sql` (including the de-duplication and the `channel_group` rule) and proven by the 10 table hashes above.
+3. **Tuned configuration existed only in the live database** (the Gemini model list and timeouts, the 8 KB of prompt rules `extra_core_rules`, `router_extra`, the `plan_2027` model summary). Without it a rebuilt project would behave differently from production and `get_assumptions` would have no 2027 plan. Exported to `seed/gc_seed_live_config.sql` and proven by hash.
+4. **gc_22 expects the `gc_test` schema**, which only exists where the Supabase-only gc_11 harness ran. The replay script creates an empty stub; gc_10 (pg_net) and gc_11 (harness) are kept in `migrations/` for fidelity but skipped on a plain server.
 
 | Item | Status |
 |---|---|
 | Function deploy | Pinned one-line entrypoint at a commit SHA; the raw GitHub URLs for the pinned commit return 200. Rollback = redeploy an earlier SHA |
-| gc_15 to gc_23 SQL, rollback for gc_22 and gc_23 | In the repo. gc_22 rollback executed in a rolled-back transaction (removed 5 tables, 8 functions, 11 triggers, 1 constraint; all restored afterwards). gc_23 rollback written but NOT executed |
-| gc_01 to gc_14 and the two `sponsoros_*` migrations | NOT in the repo. They exist only in the project's migration history. A clean-room rebuild was NOT performed. `backend/sql/export_schema.sh` exports them with the Supabase CLI |
-| Dataset loader | Not in the repo (the dataset is confidential), so a fresh project cannot reach the golden numbers without it |
-| Backups | Not tested (free tier has none) |
+| All SQL (`sponsoros_00`, `sponsoros_01`, `gc_01` to `gc_14` in `backend/sql/migrations/`; `gc_15` to `gc_23` in `backend/sql/`), rollbacks for gc_22 and gc_23, seed | In the repo and replayable with `replay_local.sh` |
+| Dataset loader | Not in the repo (confidential). A fresh project needs it to reach the golden numbers |
+| Supabase managed backups | None on the free tier. The logical backup above (`pg_dump`/`pg_restore`) was tested locally on the rebuilt copy, not on the live project |
 
 ## 10. Remaining limitations
 
-1. Clean-environment rebuild not proven (section 9). This is the main open item.
-2. First dashboard load is slow (median 3.3 s under mixed load, cold starts), a one-time cost per visit.
-3. Rate limits are fixed windows: a burst can get up to about 2x the stated limit across a window boundary (90 writes passed against a 60 per minute limit). The limiter fails open if its own table is unavailable.
-4. `maintenance` (purge) is an unauthenticated action; it is limited to 5 per minute globally and only removes workspaces with no write for 30+ days. A workspace used only for reading for 30 days is treated as stale.
-5. A workspace id is a bearer secret (no login by design): anyone who has the link can edit that workspace.
-6. `feedback` (AI call inside) is not transactional and only best-effort idempotent.
-7. The other two edge functions (`sponsoros-runtime`, `sponsoros-storage`) were not audited.
-8. After gc_23 the Supabase linter will again list about 33 `function_search_path_mutable` warnings for the unpinned read-only helpers (expected trade-off, not re-measured). The Deno unit tests need `backend/supabase/deno.json` because the root `package.json` (for Playwright) otherwise changes Deno's module mode.
+1. First dashboard load is slow (median 3.3 s under mixed load, cold starts), a one-time cost per visit.
+2. Rate limits are fixed windows: a burst can get up to about 2x the stated limit across a window boundary (90 writes passed against a 60 per minute limit). The limiter fails open if its own table is unavailable.
+3. `maintenance` (purge) is an unauthenticated action; it is limited to 5 per minute globally and only removes workspaces with no write for 30+ days. A workspace used only for reading for 30 days is treated as stale.
+4. A workspace id is a bearer secret (no login by design): anyone who has the link can edit that workspace.
+5. `feedback` (AI call inside) is not transactional and only best-effort idempotent.
+6. **Other two edge functions: source reviewed, live probes NOT completed.** Review of the deployed source (28 Nov 2026):
+   - `sponsoros-storage` (v2): POST only, requires a 64 hex bearer credential that the database checks against a SHA-256 hash table (1 key exists), 512 KB body cap enforced before and after reading, service key only from the environment, generic errors, no CORS headers. No findings.
+   - `sponsoros-runtime` (v4): no secrets in the source (pattern scan over both files, 0 matches); service key only from the environment; workspace token must be 64 hex; 512 KB cap enforced while streaming; CORS is `*` (it serves public static assets and an opaque-token API, no cookies). Two findings, both unchanged because fixing them would change the hosted reviewer: (a) `GET /seed` serves a reduced copy of the dataset (10 sheets, selected columns only, 403 kB source document) to anyone without authentication, by design for the hosted reviewer; if the dataset must stay confidential this endpoint is the place to put a gate; (b) unlimited distinct tokens can each store up to 512 KB in `sponsoros.workspace_state` and no purge covers that table (`gc.purge_stale` does not touch `sponsoros`); today it holds 3 rows and 3.4 kB, so this is a capacity risk, not an active problem.
+   - The planned live probes (unauthenticated `GET /seed`, storage call with no credential and with a wrong credential, workspace call with no token and a bad token) were not run: the database connector's approval question went unanswered and the call timed out, and the shell cannot reach the project (egress allowlist). Expected results from the source are 200, 401, 401, 401, 401 respectively; these are predictions, not measurements.
+7. `gc._t(text)` and `gc._selftest()` exist only in the live database (leftover development helpers; service-role only; `_selftest` writes to the workspace `test-ws-0001`). Their definitions are saved in `backend/sql/tests/live_only_dev_helpers.sql`. They were not dropped because the drop needs a connector approval that was not answered; nothing in the code or CI references them.
+8. The Deno unit tests need `backend/supabase/deno.json` because the root `package.json` (for Playwright) otherwise changes Deno's module mode.
 9. Load tested only to 120 concurrent writes from one source and a few concurrent reads; no sustained soak test.
 10. The AI depends on a free-tier Gemini key; the breaker and KPI fallback cover outages, not wrong-but-plausible answers beyond the verification layer.

@@ -35,3 +35,7 @@ Supabase takes daily backups on paid plans; free-tier projects have none. Review
 
 ## Secrets
 Only the Gemini key is secret and it lives in Supabase function secrets (`GEMINI_API_KEY`). The repo contains no keys, no database URLs and no dataset files; CI scans the entire history on every run. If a key leaks: rotate it in Google AI Studio, update the Supabase secret, and nothing else changes.
+
+## Rebuilding from scratch
+
+Run `SRC_DIR=<folder with the dataset loaders> backend/sql/replay_local.sh [db_name]` against any PostgreSQL 15 or 16 server. It creates the roles, applies every migration in order, loads the dataset, loads the configuration seed (`backend/sql/seed/gc_seed_live_config.sql`) and runs the golden check; it exits with an error if any golden row is false. Evidence and what it found: HARDENING.md section 9.

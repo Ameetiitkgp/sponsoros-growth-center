@@ -37,6 +37,20 @@ returns void language sql set search_path = gc, pg_temp as $$
   insert into gc.request_log (rid, action, op, ws_h, status, ms, err, cached)
   values (p_rid, left(p_action, 40), left(p_op, 40), left(p_ws_h, 12), p_status, p_ms, left(p_err, 160), coalesce(p_cached, false)) $$;
 
+-- ---------- 4. AI usage log + circuit breaker (shared across instances) ----------
+create table if not exists gc.llm_log (
+  id bigint generated always as identity primary key,
+  at timestamptz not null default now(), kind text, model text, ms integer, tokens integer, ok boolean not null, err text);
+create index if not exists llm_log_at_idx on gc.llm_log (at desc);
+alter table gc.llm_log enable row level security;
+
+create table if not exists gc.llm_breaker (
+  id integer primary key check (id = 1), state text not null default 'closed',
+  fails integer not null default 0, opened_until timestamptz, last_error text, updated_at timestamptz not null default now());
+insert into gc.llm_breaker (id) values (1) on conflict do nothing;
+alter table gc.llm_breaker enable row level security;
+
+-- (defined here, after gc.llm_log and gc.llm_breaker exist, so a clean-database replay works)
 create or replace function gc.ops_health(p_minutes integer default 15)
 returns jsonb language sql stable set search_path = gc, pg_temp as $$
   with r as (select * from gc.request_log where at > now() - make_interval(mins => p_minutes)),
@@ -55,20 +69,8 @@ returns jsonb language sql stable set search_path = gc, pg_temp as $$
             from gc.llm_log where at > now() - make_interval(mins => p_minutes)),
     'breaker', (select to_jsonb(b) - 'id' from gc.llm_breaker b where id = 1)) $$;
 
--- ---------- 4. AI usage log + circuit breaker (shared across instances) ----------
-create table if not exists gc.llm_log (
-  id bigint generated always as identity primary key,
-  at timestamptz not null default now(), kind text, model text, ms integer, tokens integer, ok boolean not null, err text);
-create index if not exists llm_log_at_idx on gc.llm_log (at desc);
-alter table gc.llm_log enable row level security;
-
-create table if not exists gc.llm_breaker (
-  id integer primary key check (id = 1), state text not null default 'closed',
-  fails integer not null default 0, opened_until timestamptz, last_error text, updated_at timestamptz not null default now());
-insert into gc.llm_breaker (id) values (1) on conflict do nothing;
-alter table gc.llm_breaker enable row level security;
-
--- returns 'closed' | 'open' | 'half_open'. After the open window ends exactly one caller is let through as a probe.
+-- returns 'closed' | 'open' | 'half_open'. After the open window ends exactly one caller is let through as a probe
+-- (it flips to half_open and holds every other caller off for 15 s while the probe runs).
 create or replace function gc.llm_breaker_check()
 returns text language plpgsql set search_path = gc, pg_temp as $$
 declare b gc.llm_breaker;
@@ -76,7 +78,6 @@ begin
   select * into b from gc.llm_breaker where id = 1 for update;
   if b.state = 'closed' then return 'closed'; end if;
   if b.opened_until is not null and b.opened_until > clock_timestamp() then return 'open'; end if;
-  -- window over: this caller is the probe; hold others off for 15 s while it runs
   update gc.llm_breaker set state = 'half_open', opened_until = clock_timestamp() + interval '15 seconds', updated_at = now() where id = 1;
   return case when b.state = 'half_open' then 'open' else 'half_open' end;
 end $$;
