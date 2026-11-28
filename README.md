@@ -357,6 +357,10 @@ Every tab checked at several dates with no console errors; deal edit and undo th
 - **Python and JS use different random generators**, so simulated P50s agree within 2%; deterministic parts (collect fractions, ranking, deadlines) match exactly.
 - The 2027 plan's prospect volumes, prices, staffing and payment terms are proposed strategy inputs, not verified lists or industry averages; conversion and effort are calibrated on one historical season (small samples, Beta priors).
 
+## 12b. Production hardening (28-29 Nov 2026)
+
+Rate limits, load shedding, idempotent transactional writes, AI circuit breaker with a KPI-only fallback, request logs and a health endpoint, strict validation, quotas, a Playwright suite run in GitHub Actions, and a secret scan. Measured results, before/after numbers, the commit list and the open limitations are in [HARDENING.md](HARDENING.md); operations, deploy, rollback and incident steps are in [docs/RUNBOOK.md](docs/RUNBOOK.md).
+
 ## 13. Tools used
 
 Supabase (Postgres, Edge Functions, pg_net), Gemini API, GitHub Pages and Actions, Claude (architecture, backend, frontend, test design), ChatGPT and Lovable (first prototype, used for design inspiration), Python (dataset verification).
