@@ -255,6 +255,18 @@ export async function chat(ctx: Ctx, message: string, history: Row[], emit?: Emi
   if (!proposals.length && answer.search(claimRe) >= 0) {
     answer = answer.replace(claimRe, "").replace(/\n{3,}/g, "\n\n").trim() + "\n\nNo change has been drafted yet. Ask me to propose it and an approval card will appear.";
   }
+  // reply rate without the positive reply rate is misleading (a reply can be a no): add it from the tool result
+  if (/\brepl(y|ies)\b/i.test(message) && !/positive/i.test(answer)) {
+    const pr = (run.results as Row[]).find((x) => x && typeof x === "object" && (x as Row).positive_reply)?.positive_reply as Row | undefined;
+    if (pr) {
+      const pct = (k: number, n: number) => `${(Math.round((k / n) * 1000) / 10).toFixed(1)}% (${k} of ${n} brands touched)`;
+      const rows = ((pr.rows ?? []) as Row[]).filter((x) => x.denominator);
+      const line = rows.length > 1
+        ? rows.slice(0, 6).map((x) => `${x.group_label ?? "all"} ${pct(x.numerator, x.denominator)}`).join("; ")
+        : pr.overall?.n ? pct(pr.overall.k, pr.overall.n) : "";
+      if (line) answer += `\n\nPositive reply rate: ${line}. A reply can also be a no, so this is the better signal of interest.`;
+    }
+  }
   return {
     answer, agents: r.agents.map((a) => AGENT_LABEL[a]), refusal_type: normRefusal(f.refusal_type),
     evidence: f.evidence ?? [], assumptions: dedupe(f.assumptions ?? []), gaps: [...new Set((f.gaps ?? []) as string[])], follow_ups: [...new Set((f.follow_ups ?? []) as string[])].slice(0, 3),
@@ -319,6 +331,19 @@ function cleanAnswer(t: string): string {
   // filler lines that carry no information
   s = s.split("\n").filter((l) => !/^\s*[-*]?\s*(no additional findings|there are no (data )?gaps[^.\n]*|no gaps)\.?\s*$/i.test(l)).join("\n").trim();
   s = s.replace(/^\s*final answer\s*:\s*/i, "").replace(/\*\*/g, "");
+  // "Data source:" lines and bulleted follow-up questions belong in their own fields, not the answer
+  let lines = s.split("\n").filter((l) => !/^\s*[-*\u2022]?\s*(data )?sources?\s*:/i.test(l));
+  while (lines.length > 1 && (/^\s*$/.test(lines[lines.length - 1]) || /^\s*[-*\u2022]\s+.+\?\s*$/.test(lines[lines.length - 1]))) lines.pop();
+  // a final bullet block that only repeats numbers already stated above it is the evidence list echoed back
+  const blocks = lines.join("\n").split(/\n\s*\n/);
+  if (blocks.length > 1) {
+    const last = blocks[blocks.length - 1].split("\n").filter((l) => l.trim());
+    const before = blocks.slice(0, -1).join("\n");
+    const nums = (x: string) => x.match(/\d[\d,]*(?:\.\d+)?/g) ?? [];
+    const seen = new Set(nums(before).map((x) => x.replace(/,/g, "")));
+    if (last.length && last.every((l) => /^\s*[-*\u2022]\s+/.test(l) && nums(l).length > 0 && nums(l).every((x) => seen.has(x.replace(/,/g, ""))))) blocks.pop();
+  }
+  s = blocks.join("\n\n").trim();
   return s || t.trim();
 }
 

@@ -179,7 +179,16 @@ export async function runTool(name: string, a: Row, ctx: Ctx, proposals: Row[]):
         return { group_key: dr.group_key, group_label: dr.group_label, numerator: k, denominator: n, rate: w.rate, ci95_low: w.low, ci95_high: w.high,
           planning_rate_shrunk: n ? shrink(Math.min(k, n), n, prior) : null, small_sample: n < 10 };
       }).sort((x, y) => (y.rate ?? -1) - (x.rate ?? -1));
-      return { as_of: d, numerator: a.numerator, denominator: a.denominator, overall: { ...wilson(Math.min(overallK, overallN), overallN) }, rows,
+      // a reply can be a "no": whenever the reply rate is asked, also return the positive reply rate on the same base
+      let positive_reply: Row | undefined;
+      if (a.numerator === "reply_brands") {
+        const [pR, pAll] = await Promise.all([metric(ws, d, "positive_reply_brands", g, f), metric(ws, d, "positive_reply_brands", "none", f)]);
+        const pk = Number(pAll[0]?.value ?? 0);
+        positive_reply = { numerator: "positive_reply_brands", overall: wilson(Math.min(pk, overallN), overallN),
+          rows: denR.map((dr) => { const k = Number(pR.find((x) => x.group_key === dr.group_key)?.value ?? 0), n = Number(dr.value); return { group_label: dr.group_label, numerator: k, denominator: n, rate: n ? round(k / n, 4) : null }; }),
+          note: "Quote this positive reply rate next to the reply rate." };
+      }
+      return { as_of: d, numerator: a.numerator, denominator: a.denominator, overall: { ...wilson(Math.min(overallK, overallN), overallN) }, rows, ...(positive_reply ? { positive_reply } : {}),
         note: "rate is observed; planning_rate_shrunk pulls small groups toward the overall rate (Beta prior, 10 pseudo-observations). Rates above 1 can occur when numerator and denominator count different populations." };
     }
     case "list_records": {

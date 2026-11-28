@@ -285,7 +285,7 @@ Bugs found by these tests and fixed: a follow-up marked out of scope, simulated 
 | Round | Correct and well framed | Correct numbers, misleading or incomplete | Wrong |
 |---|---|---|---|
 | v8 (first pass) | 14 | 8 | 2 |
-| v11 (final) | 22 | 2 (minor) | 0 |
+| v12 (final) | 24 | 0 | 0 |
 
 Root causes found and fixed:
 
@@ -298,9 +298,10 @@ Root causes found and fixed:
 | Deal lists without values or with a confusing brand | Beardo "lost" while the ₹2L Beardo deal stays confirmed | `changes_between` adds value, created-in-period and same-brand flags, rule 32 |
 | Cash and in-kind mixed | Confirmed value reported as one number | Rule 31 |
 | Claimed a proposal that was never drafted | "I have proposed stopping the campaign" with no approval card | Code guard removes the claim when no proposal exists |
+| Reply rate without the positive rate | 39.2% replied, but many replies were a no | Tool returns both; server adds the positive rate if missing |
 | Raw sections leaked into the answer | "final_answer(...)", "ASSUMPTIONS", "There are no gaps" | `cleanAnswer()` |
 
-Still minor: the reply-rate answer sometimes gives only the reply rate (39.2%) without the positive rate (14.9%), and one answer repeats its evidence and follow-up questions as plain bullets.
+Two last fixes in v12, both in code rather than prompts: any reply-rate answer now always includes the positive reply rate (cold email: 39.2% reply, 14.9% positive, 74 brands), and answers no longer repeat their evidence or follow-up questions as extra bullets.
 
 ### Frontend
 Every tab checked at several dates with no console errors; deal edit and undo through the UI; chat answer cards, proposal Approve / Edit / Reject / Undo; mobile layout (chat becomes a drawer).
