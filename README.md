@@ -23,7 +23,7 @@ These map directly to RISA's own motion (lead, demo, proposal, contract, payment
 
 ## 2b. Slide 1 model: how high can we aim? (Bengaluru 2027)
 
-The forward plan is modelled separately from the 2025 history and calibrated on it. Selling runs 8 weeks from 27 Nov 2026, the fest opens 15 Feb 2027, and the team is 9 people (6 growth execs, 2 deal and payment ops, 1 lead, 15 h/week each; 720 growth hours). The goal is cash collected before opening, excluding in-kind and post-fest receipts. Code: [`backend/model/slide1_model.py`](backend/model/slide1_model.py) (Python, 10,000 runs) and the same model live in the app's **2027 plan** tab ([`js/plan2027.js`](js/plan2027.js), matches Python within 1%).
+The forward plan is modelled separately from the 2025 history and calibrated on it. Selling runs 8 weeks from 27 Nov 2026, the fest opens 15 Feb 2027, and the team is 9 people (6 growth execs, 2 deal and payment ops, 1 lead, 15 h/week each; 720 growth hours). The goal is cash collected before opening, excluding in-kind and post-fest receipts. Code: [`backend/model/slide1_model.py`](backend/model/slide1_model.py) (Python, 10,000 runs) and the same model live in the app's **2027 plan** tab ([`js/plan2027.js`](js/plan2027.js); deterministic parts match Python exactly, simulated P50s within 2%).
 
 **Inputs.** STRATEGY means the team's proposed inputs, DATASET is calibrated on the 2025 workbook, ASSUMPTION is a modelling choice.
 
@@ -39,48 +39,51 @@ Calibration (DATASET unless tagged): brand to win in season was warm 17 of 27, i
 
 **Cold metrics answer different questions.** The resolved win rate was 1 of 5 on 15 Mar and 0 of 7 at the end (Cobalt withdrew). Opportunity conversion is 0 of 33 (26 never resolved). Brand conversion is 0 of 148. The model uses brand conversion because the plan counts prospects.
 
-**Results (P50, 10,000 runs):**
+**Results (P50, 10,000 runs; model v2 after the 28 Nov audit):**
 
 | | Base case | Stretch case |
 |---|---|---|
-| Cash collected before opening | **₹17.3L** (P10 ₹9.5L, P90 ₹27.3L) | **₹41.9L** (P10 ₹27.8L, P90 ₹58.5L) |
-| Wins / signed value | 20 / ₹36.8L | 32 / ₹61.6L |
-| Share of signed value collected before opening | 48% | 68% |
-| Prospects that 720 growth hours can work | 140 of 400 | 157 of 500 |
-| P(≥ ₹28L) / P(≥ ₹42L) | 9% / 0% | 90% / 50% |
+| Cash collected before opening | **₹17.8L** (P10 ₹9.8L, P90 ₹27.3L) | **₹41.9L** (P10 ₹27.9L, P90 ₹57.9L) |
+| Wins / signed value | 20 / ₹36.8L | 33 / ₹61.4L |
+| Share of signed value collected before opening | 49% | 68% |
+| Prospects worked within 720 growth hours | 184 of 400 | 206 of 500 |
+| P(≥ ₹28L) / P(≥ ₹42L) | 8% / 0.2% | 90% / 50% |
 
-App targets: **base ₹17L, stretch ₹42L** (rounded P50s).
+App targets: **base ₹17.8L, stretch ₹41.9L** (the P50s).
+
+**Revised by the audit.** The base was ₹17.3L before the audit and is now ₹17.8L; the stretch stays ₹41.9L (33 wins instead of 32). The change comes from the corrected allocation: every warm, inbound and cold item now draws on one 720-hour budget in every simulation, and hours go to the (segment, channel) with the most expected collectible pre-fest cash per hour, not the most signed value. That moves cold hours away from GCCs (₹91 of pre-fest cash per hour, because GCC cash mostly lands after the fest) to D2C (₹223 per hour). The hours used to calibrate effort per brand in 2025 (15 h/week) are now separate from the editable 2027 capacity, so raising capacity changes how many prospects are worked, not how long each takes.
 
 Base to stretch, with levers added in order (P50):
 
 | Step | P50 change |
 |---|---|
-| Base case | ₹17.3L |
+| Base case | ₹17.8L |
 | + Stretch volumes (500) and 50% higher outreach productivity | +₹0.2L |
-| + Warm-intro supply x1.8 (alumni, VC and creator network program) | +₹10.9L |
-| + Higher-value GCC package (₹5L) | +₹0.4L |
-| + 50% advance and Net 15 (local prepaid) | +₹8.2L |
+| + Warm-intro supply x1.8 (alumni, VC and creator network program) | +₹10.6L |
+| + Higher-value GCC package (₹5L) | +₹0.6L |
+| + 50% advance and Net 15 (local prepaid) | +₹7.9L |
 | + Vendor documents collected at signing | +₹4.8L |
 
-**What this means.** The earlier ₹34.8L / 18 wins base for signed value holds up (₹36.8L / 20 wins). The earlier ₹28L cash base does not: on current payment behaviour only about half the signed value lands before 15 Feb, so ₹28L sits near the base case's P90. The earlier ₹42L stretch is reachable (P50 ₹41.9L), but only through named levers: warm-intro supply and payment terms carry the uplift. Extra cold volume adds almost nothing at the historical cold conversion, and hours, not prospects, are the binding constraint.
+**What this means.** The earlier ₹34.8L / 18 wins base for signed value holds up (₹36.8L / 20 wins). The earlier ₹28L cash base does not: on current payment behaviour only about half the signed value lands before 15 Feb, so ₹28L sits near the base case's P90. The ₹42L stretch is reachable (P50 ₹41.9L), but only through named levers: warm-intro supply and payment terms carry the uplift. Warm-intro supply, not hours, is the binding constraint: the base team works 184 of 400 prospects, and 20 h/week instead of 15 adds about ₹0.1L because the extra hours can only go to cold prospects. Deal and payment ops (2 people, 4 h per deal) are not a constraint at these volumes (82 of 240 hours on average in the base case, P(overload) 0%), but the model flags overload when ops capacity is cut.
 
-Latest signing dates for the full amount to land before opening (worst-case onboarding):
+Latest signing dates for the first payment to land before opening. Typical uses median onboarding and 30-day terms on current behaviour (Net 15 with levers); conservative uses the slowest onboarding, the longest terms (45 days) and a 10-day late payment:
 
-| Segment | Current terms | With levers |
+| Segment | Current terms: typical / conservative | With levers: typical / conservative |
 |---|---|---|
-| GCCs / Tech | 17 Dec | 15 Jan |
-| Startups / D2C | 4 Jan | 24 Jan |
-| VC / Portfolio | 31 Dec | 22 Jan |
-| Local businesses | 9 Jan | 13 Feb |
+| GCCs / Tech | 24 Dec / not possible (22 Nov, before selling starts) | 15 Jan / 5 Jan |
+| Startups / D2C | 7 Jan / 10 Dec | 24 Jan / 14 Jan |
+| VC / Portfolio | 3 Jan / 6 Dec | 22 Jan / 12 Jan |
+| Local businesses | 11 Jan / 15 Dec | 13 Feb / 3 Feb |
 
-Sensitivity on the P50:
+Sensitivity on the P50 (3,000 runs each, so ±₹0.3L of noise):
 
 | Change | Base | Stretch |
 |---|---|---|
-| Warm intros ±30% | ₹13.2L / ₹21.7L | ₹31.3L / ₹52.6L |
-| No ticket-size penalty / elasticity 0.5 | ₹23.4L / ₹14.4L | ₹58.3L / ₹34.3L |
-| 20 h/week instead of 15 | ₹17.7L | ₹42.5L |
-| Cold converts 3% / 8% of brands | ₹19.4L / ₹23.2L | ₹45.1L / ₹50.4L |
+| Warm intros ±30% | ₹13.9L / ₹21.6L | ₹31.8L / ₹52.3L |
+| No ticket-size penalty / elasticity 0.5 | ₹23.9L / ₹14.7L | ₹57.9L / ₹34.2L |
+| 20 h/week instead of 15 | ₹18.1L | ₹43.1L |
+| One fewer growth exec (5) | ₹15.7L | ₹36.7L |
+| Cold converts 3% / 8% of brands | ₹21.9L / ₹29.1L | ₹47.7L / ₹56.5L |
 
 The test that matters most for Slide 3 is whether warm-intro supply reaches about 1 per person per week by week 3; the second is the advance share on signed GCC and D2C deals.
 
@@ -182,7 +185,7 @@ Purple **SIMULATED** and amber **ASSUMPTION** badges mark every number that is n
 | Late payments | 30% arrive 1-10 days late | SIMULATED |
 | Team capacity | 60 h/week (4 people x 15 h) | ASSUMPTION |
 | Minutes per action | email 20, LinkedIn 25, intro/inbound 45, reply 10, meeting 90 | ASSUMPTION |
-| Cash target | base ₹17L, stretch ₹42L | MODEL: rounded P50s of the 2027 plan's base and stretch cases (Section 2b) |
+| Cash target | base ₹17.8L, stretch ₹41.9L | MODEL: P50s of the 2027 plan's base and stretch cases (Section 2b) |
 
 Result at 20 Apr: ₹12.575L of signed cash would land before the fest and ₹7.425L after it. The point is the mechanism: **terms and onboarding time decide cash, so the copilot pushes for advances and early invoicing on late-paying deals.**
 
@@ -285,7 +288,8 @@ Bugs found by these tests and fixed: a follow-up marked out of scope, simulated 
 | Round | Correct and well framed | Correct numbers, misleading or incomplete | Wrong |
 |---|---|---|---|
 | v8 (first pass) | 14 | 8 | 2 |
-| v12 (final) | 24 | 0 | 0 |
+| v12 | 24 | 0 | 0 |
+| v13 to v15 (after the audit; questions that failed were rerun on the fix) | 24 | 0 | 0 |
 
 Root causes found and fixed:
 
@@ -303,6 +307,27 @@ Root causes found and fixed:
 
 Two last fixes in v12, both in code rather than prompts: any reply-rate answer now always includes the positive reply rate (cold email: 39.2% reply, 14.9% positive, 74 brands), and answers no longer repeat their evidence or follow-up questions as extra bullets.
 
+### Final regression audit (28 Nov)
+
+Ten findings from an independent source review, each fixed in code and retested. Python (`backend/model/tests/test_model.py`, 28 tests) and JavaScript (`backend/model/tests/test_plan2027.mjs`, 38 tests incl. Python/JS parity) share the same logic; SQL checks are in `backend/sql/tests/`; copilot checks in `backend/supabase/tests/` plus live calls through `gc_test.call`.
+
+| # | Finding | Result | How it was tested |
+|---|---|---|---|
+| 1 | Growth capacity enforced across warm, inbound and cold, in every simulation | PASS | Max hours used in any of 10,000 runs = 720 of 720, also with warm intros x10 |
+| 2 | 2025 calibration hours separate from editable 2027 capacity | PASS | 20 h/week gives 960 h and 306 prospects worked; hours per brand unchanged |
+| 3 | Rank by expected collectible pre-fest cash per hour | PASS | Model: GCC cold signed ₹402/h but pre-fest cash ₹91/h, so D2C cold (₹223/h) is worked first. Live pipeline (`gc.pipeline`, gc_21) sorts by `cash_per_hour` |
+| 4 | Typical vs conservative signing deadlines | PASS | Conservative is never later than typical; GCC on current terms is flagged "not possible" |
+| 5 | Deal-ops capacity enforced or flagged | PASS | 0 ops people gives ₹0 and an overload flag; 20 h per deal overloads the stretch case |
+| 6 | Zero capacity, excessive warm intros, extreme terms, invalid inputs | PASS | 0 capacity = ₹0; warm x10 stays within hours; 180-day terms leave only local prepaid cash; 8 invalid inputs rejected in both languages |
+| 7 | 2025 metrics never compared with 2027 targets | PASS | Removed from the UI, `get_kpis`, `forecast_cash` and rule 26; adversarial questions answered correctly |
+| 8 | Duplicate approvals, concurrent edits, undo, reset, workspace isolation | PASS | `backend/sql/tests/ops_regression.sql` |
+| 9 | Right number, wrong entity / date / denominator | PASS | New binding check (`verify.ts`): 17/17 unit cases, 10/10 live adversarial questions |
+| 10 | Negative feedback cannot override definitions or verification | PASS | Lesson guard: 15/15 cases; unsafe corrections are dropped with their regression test |
+
+Golden numbers after the migration: 10/10. Growth-analyst suite rerun after the audit (first 12 on v13, last 12 on v14): 19 of 24 clean on the first pass (a date false positive, three answers with leaked sections, one mixed denominator); on the funnel question the model mixed sends and brands in one step, and the new binding check caught it and marked the answer unverified instead of passing it. The rerun on v15 answered it on one base (brands touched) and all reruns were clean. Fixes found by the rerun: "4 decided" was being read as a date (month names must now be whole words), and some answers repeated "Final Answer:", "(Source: ...)" tags or Assumption / Evidence / Gaps bullets inside the answer text (now stripped; they are shown in their own fields).
+
+Revised projections: base ₹17.8L (was ₹17.3L), stretch ₹41.9L (unchanged, 33 wins instead of 32). See Section 2b.
+
 ### Frontend
 Every tab checked at several dates with no console errors; deal edit and undo through the UI; chat answer cards, proposal Approve / Edit / Reject / Undo; mobile layout (chat becomes a drawer).
 
@@ -316,7 +341,7 @@ Every tab checked at several dates with no console errors; deal edit and undo th
 
 ## 11. SQL migrations (in the Supabase project)
 
-`gc_01_source_and_base` (raw and deduplicated tables), `gc_02_workspace_overlays` (per-workspace edits, tasks, proposals, audit, settings, rules), `gc_03_snapshot_functions` (as-of logic), `gc_04_cash_facts_query` (simulated ledger, metric facts), `gc_05_metric_query` (metric engine and composites), `gc_06_kpis_rules_series` (KPIs, rules, weekly series, changes between dates), `gc_07_commands_undo` (validated commands with audit and generic undo), `gc_08_bootstrap_helpers`, `gc_09_perf_rules_weekly`, `gc_10_enable_pg_net`, `gc_11_test_harness` (`gc_test.call` for endpoint tests from SQL), `gc_12_copilot_config`, `gc_13_channel_win_rates_sign_by_cache` (channel win rates in the pipeline, cash deadline per deal, copilot cache and usage cap), `gc_14_validation_hardening`, `gc_15_learning` (feedback, lessons, regression tests, 2027 weekly actuals; SQL in `backend/sql/`), `gc_16_demo_fix_router_brands`, `gc_17` to `gc_20` (input caps, analyst-quality rules 26 to 35, richer change log; SQL in `backend/sql/gc_16_to_20_stress_fixes.sql`).
+`gc_01_source_and_base` (raw and deduplicated tables), `gc_02_workspace_overlays` (per-workspace edits, tasks, proposals, audit, settings, rules), `gc_03_snapshot_functions` (as-of logic), `gc_04_cash_facts_query` (simulated ledger, metric facts), `gc_05_metric_query` (metric engine and composites), `gc_06_kpis_rules_series` (KPIs, rules, weekly series, changes between dates), `gc_07_commands_undo` (validated commands with audit and generic undo), `gc_08_bootstrap_helpers`, `gc_09_perf_rules_weekly`, `gc_10_enable_pg_net`, `gc_11_test_harness` (`gc_test.call` for endpoint tests from SQL), `gc_12_copilot_config`, `gc_13_channel_win_rates_sign_by_cache` (channel win rates in the pipeline, cash deadline per deal, copilot cache and usage cap), `gc_14_validation_hardening`, `gc_15_learning` (feedback, lessons, regression tests, 2027 weekly actuals; SQL in `backend/sql/`), `gc_16_demo_fix_router_brands`, `gc_17` to `gc_20` (input caps, analyst-quality rules 26 to 35, richer change log; SQL in `backend/sql/gc_16_to_20_stress_fixes.sql`), `gc_21_audit_pipeline_cash_per_hour` (pipeline ranked by expected collectible pre-fest cash per remaining hour, conservative signing deadline, 2027 plan v2 settings and targets, rule 26 rewritten).
 
 ## 12. Known limitations
 
@@ -326,6 +351,10 @@ Every tab checked at several dates with no console errors; deal edit and undo th
 - **Gemini free tier** is rate-limited per model. Four models with failover and a cache absorb bursts (8/8 in testing), but a very heavy burst can still queue for 20-30 s. Enabling billing on the key removes this.
 - **Security advisor warnings** about function search_path are left as is on purpose: the `gc` schema is not exposed through the public API (only the server-side function reaches it), and pinning search_path on the SQL set-returning functions would stop Postgres from inlining them and slow every dashboard load.
 - **No login.** Workspaces are isolated by an unguessable id, fine for a demo, not for production.
+- **Binding check is lenient.** It flags a number only when the tool results tie it to a different entity, date or denominator; a total with no label passes.
+- **Ops capacity is a season-level queue** (people x hours / 7 per day), not a per-day schedule.
+- **Remaining hours per open deal** (by channel and stage) and the stage fractions are ASSUMPTIONS.
+- **Python and JS use different random generators**, so simulated P50s agree within 2%; deterministic parts (collect fractions, ranking, deadlines) match exactly.
 - The 2027 plan's prospect volumes, prices, staffing and payment terms are proposed strategy inputs, not verified lists or industry averages; conversion and effort are calibrated on one historical season (small samples, Beta priors).
 
 ## 13. Tools used

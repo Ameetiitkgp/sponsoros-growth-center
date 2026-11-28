@@ -359,6 +359,12 @@ function cleanAnswer(t: string): string {
   // filler lines that carry no information
   s = s.split("\n").filter((l) => !/^\s*[-*]?\s*(no additional findings|there are no (data )?gaps[^.\n]*|no gaps)\.?\s*$/i.test(l)).join("\n").trim();
   s = s.replace(/^\s*final answer\s*:\s*/i, "").replace(/\*\*/g, "");
+  // a second copy of the answer after a "Final Answer:" heading, and inline tool tags such as "(source_tool: query_metric)"
+  const fa2 = s.search(/\n\s*final answer\s*:/i);
+  if (fa2 > 40) s = s.slice(0, fa2).trim();
+  s = s.replace(/\s*\(\s*(?:source[_ ]tools?|sources?)\s*:[^)]*\)/gi, "");
+  // assumption / gap lines belong in their own fields (the UI shows them under the answer)
+  s = s.split("\n").filter((l) => !/^\s*[-*\u2022]\s*(assumptions?|gaps?|caveats?|evidence)\s*:/i.test(l)).join("\n");
   // "Data source:" lines and bulleted follow-up questions belong in their own fields, not the answer
   let lines = s.split("\n").filter((l) => !/^\s*[-*\u2022]?\s*(data )?sources?\s*:/i.test(l));
   while (lines.length > 1 && (/^\s*$/.test(lines[lines.length - 1]) || /^\s*[-*\u2022]\s+.+\?\s*$/.test(lines[lines.length - 1]))) lines.pop();
@@ -367,7 +373,7 @@ function cleanAnswer(t: string): string {
   if (blocks.length > 1) {
     const last = blocks[blocks.length - 1].split("\n").filter((l) => l.trim());
     const before = blocks.slice(0, -1).join("\n");
-    const nums = (x: string) => x.match(/\d[\d,]*(?:\.\d+)?/g) ?? [];
+    const nums = (x: string) => x.replace(/\b\d{4}-\d{2}-\d{2}\b/g, " ").match(/\d[\d,]*(?:\.\d+)?/g) ?? [];
     const seen = new Set(nums(before).map((x) => x.replace(/,/g, "")));
     if (last.length && last.every((l) => /^\s*[-*\u2022]\s+/.test(l) && nums(l).length > 0 && nums(l).every((x) => seen.has(x.replace(/,/g, ""))))) blocks.pop();
   }

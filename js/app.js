@@ -332,7 +332,7 @@ function p27learningPanel() {
   const review = p27review(L, rf);
   return `<section class="panel">${head}
     ${a.demo ? `<p class="note-sim small">${sim()} These are demo weeks to show the loop. Log real weeks to replace them.</p>` : ""}
-    <p class="small">Week ${int(L.weeks)} of 8 logged · ${int(t.intros)} warm intros · ${int(t.cold)} cold prospects worked · ${int(t.inbound)} inbound · <b>${int(L.wins)} wins</b> · ${esc(lakh(t.signed))} signed · <b>${esc(lakh(t.cash))} collected</b> (${esc(pct(t.cash / 1700000))} of the ₹17L base target)</p>
+    <p class="small">Week ${int(L.weeks)} of 8 logged · ${int(t.intros)} warm intros · ${int(t.cold)} cold prospects worked · ${int(t.inbound)} inbound · <b>${int(L.wins)} wins</b> · ${esc(lakh(t.signed))} signed · <b>${esc(lakh(t.cash))} collected</b> (${esc(pct(t.cash / 1780000))} of the ₹17.8L base target)</p>
     <div class="exp-grid">${L.experiments.map((e) => `<div class="exp">
       <div class="exp-h"><span class="muted small">${esc(e.id)}</span> <b>${esc(e.name)}</b> ${badge(st[e.status][0], st[e.status][1])}</div>
       <div class="small muted">${esc(e.metric)}</div>

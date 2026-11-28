@@ -1,7 +1,8 @@
 // Number checker: every number the copilot states must be traceable to a tool result
 // (directly, or as a unit conversion such as lakh/crore/percent, or a delta/sum present in one result).
 
-const DATE_RE = /\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?(?:\s*,?\s*\d{4})?|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:\s*,?\s*\d{4})?|\b20\d{2}\b/gi;
+// month names must be whole words: "4 decided" or "1 market" is not a date
+const DATE_RE = /\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?(?:\s*,?\s*\d{4})?|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?\s+\d{1,2}(?:st|nd|rd|th)?\b(?:\s*,?\s*\d{4})?|\b20\d{2}\b/gi;
 const ID_RE = /\b(?:[A-Z]{1,4}\d{2,}|R[1-5]|T0\d|SC0\d|C0\d|WO\d+|WH\d+|WB\d+|WC\d+)\b/g;
 const NUM_RE = /(?<![A-Za-z0-9])(₹|rs\.?\s?|inr\s?)?(\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s?(lakhs?|l\b|cr\b|crores?|k\b|%|x\b)?/gi;
 
@@ -131,8 +132,9 @@ const matchesN = (n: number, pct: boolean, arr: number[]) => arr.some((x) => clo
 function datesIn(text: string): string[] {
   const out: string[] = [];
   for (const m of text.matchAll(/\b(20\d{2})-(\d{2})-(\d{2})\b/g)) out.push(`${m[1]}-${m[2]}-${m[3]}`);
-  for (const m of text.matchAll(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?(?:\s*,?\s*(20\d{2}))?/gi)) out.push(`${m[3] ?? "2025"}-${String(MONTHS[m[2].toLowerCase()]).padStart(2, "0")}-${m[1].padStart(2, "0")}`);
-  for (const m of text.matchAll(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s*,?\s*(20\d{2}))?/gi)) out.push(`${m[3] ?? "2025"}-${String(MONTHS[m[1].toLowerCase()]).padStart(2, "0")}-${m[2].padStart(2, "0")}`);
+  const mon = (x: string) => MONTHS[x.toLowerCase().slice(0, x.toLowerCase().startsWith("sept") ? 4 : 3)];
+  for (const m of text.matchAll(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?(?:\s*,?\s*(20\d{2}))?/gi)) out.push(`${m[3] ?? "2025"}-${String(mon(m[2])).padStart(2, "0")}-${m[1].padStart(2, "0")}`);
+  for (const m of text.matchAll(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:\s*,?\s*(20\d{2}))?/gi)) out.push(`${m[3] ?? "2025"}-${String(mon(m[1])).padStart(2, "0")}-${m[2].padStart(2, "0")}`);
   return [...new Set(out)];
 }
 
