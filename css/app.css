@@ -6,7 +6,7 @@ Geist for text, Geist Mono for small uppercase labels and ids, tight 6px corners
   color-scheme: light;
   --bg: #f6f6f7; --paper: #ffffff; --ink: #0a0a0a; --muted: #666666; --line: #e4e4e7; --line2: #efeff1;
   --forest: #0a0a0a; --forest2: #1c1c1e; --accent: #0f5bff; --accent-soft: #eef3ff; --accent-line: #c9d8ff;
-  --good: #12805c; --bad: #d1402f; --warn: #b26b00;
+  --good: #12805c; --bad: #d1402f; --warn: #8f5400;
   --sim: #0f5bff; --assume: #555555; --agent: #0f5bff; --r: 6px;
   --serif: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif; --sans: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif; --mono: "Geist Mono", ui-monospace, monospace;
 }
