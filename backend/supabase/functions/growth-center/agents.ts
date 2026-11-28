@@ -6,6 +6,7 @@
 import { AGENT_TOOLS, Ctx, DECLS, runTool } from "./tools.ts";
 import { readOnly, UserError } from "./db.ts";
 import { bindingCheck, collectAllowed, verify } from "./verify.ts";
+import { breakerFail, breakerGate, breakerOk, llmLog } from "./ops.ts";
 
 type Row = Record<string, any>;
 const KEY = () => Deno.env.get("GEMINI_API_KEY") ?? "";
@@ -50,11 +51,14 @@ async function gemini(body: Row, kind: "agent" | "router", emit?: Emit): Promise
         if (res.ok) {
           const data = await res.json();
           console.log(JSON.stringify({ llm: kind, model, ms: Date.now() - t0, tokens: data.usageMetadata?.totalTokenCount }));
+          llmLog(kind, model, Date.now() - t0, data.usageMetadata?.totalTokenCount ?? null, true);
+          await breakerOk();
           return { data, model };
         }
         const txt = (await res.text()).slice(0, 600);
         lastErr = `${model} HTTP ${res.status}: ${txt}`;
         console.log(JSON.stringify({ llm: kind, model, ms: Date.now() - t0, error: lastErr.slice(0, 300) }));
+        llmLog(kind, model, Date.now() - t0, null, false, lastErr.slice(0, 160));
         if (res.status === 400 && useGen.thinkingConfig) { const { thinkingConfig: _t, ...rest } = useGen; useGen = rest; continue; } // model without thinking controls
         if (res.status === 429 || res.status === 503 || res.status === 0) cooldown.set(model, Date.now() + (res.status === 429 ? 45000 : 20000));
         if (res.status === 404) cooldown.set(model, Date.now() + 3600000); // retired model
@@ -62,8 +66,9 @@ async function gemini(body: Row, kind: "agent" | "router", emit?: Emit): Promise
       }
       emit?.({ type: "status", text: "Model busy, switching to a backup model…" });
     }
-    if (pass === 0 && Date.now() + 5000 < deadline) { emit?.({ type: "status", text: "All models busy, retrying in a few seconds…" }); await new Promise((r) => setTimeout(r, 3500)); }
+    if (pass === 0 && Date.now() + 5000 < deadline) { emit?.({ type: "status", text: "All models busy, retrying in a few seconds…" }); await new Promise((r) => setTimeout(r, 3000 + Math.random() * 1500)); } // jittered backoff
   }
+  await breakerFail(lastErr);
   throw new Error(`LLM unavailable (${lastErr.slice(0, 300)})`);
 }
 
@@ -220,6 +225,7 @@ export async function chat(ctx: Ctx, message: string, history: Row[], emit?: Emi
   if (!KEY()) {
     return { answer: "The AI copilot is not configured yet (GEMINI_API_KEY secret missing). All dashboard analytics and editing still work.", agents: [], refusal_type: "NOT_CONFIGURED", evidence: [], assumptions: [], gaps: [], proposals: [], trace: [], verification: { status: "no_numbers", checked: 0, verified: 0, unverified: [] } };
   }
+  if ((await breakerGate()) === "open") throw new Error("LLM unavailable (circuit open after repeated model failures)");
   const t0 = Date.now();
   emit?.({ type: "status", text: "Reading the question…" });
   const r = await route(message, history, ctx.asOf, emit);

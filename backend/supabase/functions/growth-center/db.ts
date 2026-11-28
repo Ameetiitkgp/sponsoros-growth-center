@@ -5,7 +5,9 @@ import postgres from "npm:postgres@3.4.5";
 const url = Deno.env.get("SUPABASE_DB_URL");
 if (!url) throw new Error("SUPABASE_DB_URL is not configured");
 
-export const sql = postgres(url, { prepare: false, max: 4, idle_timeout: 20, connect_timeout: 10 });
+// Connection budget: the database has a small fixed number of slots shared by every edge instance, so each instance keeps
+// few connections and returns idle ones quickly (a burst of instances must not exhaust the server; see ops.ts admit()).
+export const sql = postgres(url, { prepare: false, max: 3, idle_timeout: 5, max_lifetime: 300, connect_timeout: 8 });
 
 export const WS_RE = /^[a-z0-9-]{8,64}$/;
 export const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -19,6 +21,8 @@ export function checkWs(ws: unknown): string {
 
 export function checkDate(d: unknown, field = "as_of"): string {
   if (typeof d !== "string" || !DATE_RE.test(d)) throw new UserError(`${field} must be a date in YYYY-MM-DD format.`);
+  const dt = new Date(`${d}T00:00:00Z`);
+  if (Number.isNaN(dt.getTime()) || dt.toISOString().slice(0, 10) !== d) throw new UserError(`${field} ${d} is not a real calendar date.`);
   if (d < MIN_DATE || d > MAX_DATE) throw new UserError(`${field} ${d} is outside the dataset (${MIN_DATE} to ${MAX_DATE}).`);
   return d;
 }
@@ -27,7 +31,7 @@ export class UserError extends Error {}
 
 /** Run read-only SQL: any accidental write inside fails. */
 export async function readOnly<T>(fn: (tx: postgres.TransactionSql) => Promise<T>): Promise<T> {
-  return await sql.begin("read only", fn) as T;
+  return await sql.begin("read only", async (tx) => { await tx`set local statement_timeout = '25s'`; return await fn(tx); }) as T;
 }
 
 /** Normalise numeric strings that postgres returns for numeric/bigint into JS numbers. */
