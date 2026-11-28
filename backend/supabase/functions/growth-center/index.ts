@@ -148,7 +148,7 @@ Deno.serve(async (req) => {
   try {
     if (req.method === "GET") {
       const [r] = await sql`select count(*)::int as interactions from gc.interactions`;
-      return json({ ok: true, service: "sponsoros-growth-center", interactions: r.interactions, llm_configured: !!Deno.env.get("GEMINI_API_KEY"), version: "v12", time: new Date().toISOString() });
+      return json({ ok: true, service: "sponsoros-growth-center", interactions: r.interactions, llm_configured: !!Deno.env.get("GEMINI_API_KEY"), version: "v13", time: new Date().toISOString() });
     }
     if (req.method !== "POST") return json({ error: "Use POST" }, 405);
     const text = await req.text();

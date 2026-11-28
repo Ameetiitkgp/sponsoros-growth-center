@@ -162,14 +162,14 @@ function overview(d) {
     <div>
       <p class="eyebrow">As of ${esc(dateLabel(state.asOf))} 2025 · ${daysToFest > 0 ? `${daysToFest} days to fest` : daysToFest === 0 ? "fest day" : `${-daysToFest} days after fest opened`}</p>
       <h1>${esc(headline)}</h1>
-      <p class="lede">${esc(lakh(k.confirmed_value))} signed (${esc(lakh(k.cash_type_value))} cash). ${esc(lakh(k.sim_cash_collected_before_fest))} collected before the fest so far, ${esc(pct(cashShare))} of signed cash ${sim()}. 2027 target: ${esc(lakh(k.cash_target_base))} base, ${esc(lakh(k.cash_target_stretch))} stretch (<a href="#plan27" data-goto-link>2027 plan</a>).</p>
+      <p class="lede">${esc(lakh(k.confirmed_value))} signed (${esc(lakh(k.cash_type_value))} cash). ${esc(lakh(k.sim_cash_collected_before_fest))} collected before the fest so far, ${esc(pct(cashShare))} of signed cash ${sim()}. The 2025 season had no cash target; next season's targets are in the <a href="#plan27" data-goto-link>2027 plan</a>.</p>
     </div>
   </section>
   <section class="kpis">
     ${kpi("Confirmed partnerships", pace(k.confirmed_deals, k.confirmed_partnerships_goal), progress(k.confirmed_deals, k.confirmed_partnerships_goal), `Target: ${k.target_version}`)}
     ${kpi("Qualified brands", pace(k.qualified_brands, k.qualified_brands_goal), progress(k.qualified_brands, k.qualified_brands_goal), "Latest qualification = qualified")}
     ${kpi("Confirmed value", esc(lakh(k.confirmed_value)), "", `Cash-type ${lakh(k.cash_type_value)} · in-kind ${lakh(k.in_kind_value)} (₹0 cash)`)}
-    ${kpi(`Cash before fest ${sim()}`, esc(lakh(k.sim_cash_collected_before_fest)), progress(k.sim_cash_collected_before_fest, k.cash_target_base), `2027 plan target ${lakh(k.cash_target_base)} base ${"·"} ${lakh(k.cash_target_stretch)} stretch`)}
+    ${kpi(`Cash before fest ${sim()}`, esc(lakh(k.sim_cash_collected_before_fest)), progress(k.sim_cash_collected_before_fest, k.sim_cash_signed), `${pct(cashShare)} of signed cash · no 2025 cash target`)}
     ${kpi(`Cash at risk ${sim()}`, `<span class="neg">${esc(lakh(k.sim_cash_at_risk))}</span>`, "", "Signed cash expected after fest opening")}
     ${kpi("Open pipeline", esc(lakh(k.open_value)), "", `${int(k.open_opportunities)} open · ${int(k.stale_open_opportunities)} idle > 14 days`)}
   </section>
@@ -271,8 +271,8 @@ function plan27() {
         <div><span class="muted small">Cash collected before the fest (P50)</span><b>${esc(lakhs(r.cashP50))}</b><span class="small muted">P10 ${esc(lakhs(r.cashP10))} · P90 ${esc(lakhs(r.cashP90))} · by T-7 ${esc(lakhs(r.cashT7P50))}</span></div>
         <div><span class="muted small">Wins · signed value (P50)</span><b>${int(r.winsP50)} · ${esc(lakhs(r.signedP50))}</b><span class="small muted">${pct(r.collectRatio)} of signed value arrives before the fest</span></div>
       </div>
-      <p class="small">Earlier hypotheses: P(cash ≥ ₹28L) <b>${pct(r.pHit(2800000))}</b> · P(cash ≥ ₹42L) <b>${pct(r.pHit(4200000))}</b>. App targets: base ${esc(lakh(1700000))}, stretch ${esc(lakh(4200000))} (rounded P50s of the base and stretch cases).</p>
-      <p class="small">Capacity: ${int(Math.round(r.worked))} of ${int(r.universe)} prospects can be worked with ${int(Math.round(r.growthHours))} growth hours (${int(Math.round(r.hoursUsed))} used) · ops ${int(Math.round(r.opsNeeded))} of ${int(r.opsAvail)} h needed.</p>` : `<p class="muted">Running 6,000 seasons…</p>`}
+      <p class="small">Earlier hypotheses: P(cash ≥ ₹28L) <b>${pct(r.pHit(2800000))}</b> · P(cash ≥ ₹42L) <b>${pct(r.pHit(4200000))}</b>. 2027 plan targets: base ${esc(lakh(1780000))}, stretch ${esc(lakh(4190000))} (P50s of the base and stretch cases, model v2).</p>
+      <p class="small">Capacity: ${int(Math.round(r.worked))} of ${int(r.universe)} prospects (plus ${int(Math.round(r.inboundWorked))} inbound leads) can be worked with ${int(Math.round(r.growthHours))} growth hours (${int(Math.round(r.hoursUsed))} used; enforced in every simulated season, max ${int(Math.round(r.maxHoursInAnySim))}) · deal ops ${int(Math.round(r.opsNeeded))} of ${int(r.opsAvail)} h needed, P(ops overloaded) ${pct(r.pOpsOverload)}, average queue delay ${r.opsDelayMean.toFixed(1)} d.</p>` : `<p class="muted">Running 6,000 seasons…</p>`}
       <h3 class="small">Levers (stretch = all five)</h3>
       <div class="form levers">${P27.LEVERS.map((l, i) => `<label class="check"><input type="checkbox" data-p27lever="${i}" ${s.levers[i] ? "checked" : ""}> ${esc(l.label)}</label>`).join("")}</div>
     </div>
@@ -281,7 +281,7 @@ function plan27() {
       ${s.wf ? barRows(s.wf.map((w, i) => ({ label: i ? `+ ${w.label}` : "Base case", value: i ? w.delta : w.p50 })), { format: (v) => lakhs(v), max: Math.max(...s.wf.map((w, i) => (i ? Math.abs(w.delta) : w.p50))), colorFor: (x) => (x.label === "Base case" ? "var(--forest)" : x.value >= 0 ? "var(--good)" : "var(--bad)") }) + `<p class="small">Stretch P50 ${esc(lakhs(s.wf[s.wf.length - 1].p50))}. Warm-intro supply and payment terms carry the uplift; extra cold volume adds almost nothing at historical cold conversion.</p>` : `<p class="muted">Computing…</p>`}
       <h3 class="small">Assumptions you can test</h3>
       <form id="p27-form" class="form levers">
-        <label>Hours per person per week<select name="hours">${[10, 15, 20, 25].map((v) => `<option ${s.hours === v ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+        <label>2027 team hours per person per week <span class="small muted">(changes capacity only; 2025 effort calibration stays at 15)</span><select name="hours">${[10, 15, 20, 25].map((v) => `<option ${s.hours === v ? "selected" : ""}>${v}</option>`).join("")}</select></label>
         <label>Warm intros per person per week <span class="small muted">(history ${cal.warmPerPersonWeek.toFixed(2)} without override)</span><select name="warmRate">${[["", "History (0.59)"], ["0.4", "0.40"], ["0.8", "0.80"], ["1.0", "1.00"]].map(([v, t]) => `<option value="${v}" ${String(s.warmRate ?? "") === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
         <label>Close-rate penalty for bigger tickets (elasticity)<select name="elasticity">${[0, 0.3, 0.5].map((v) => `<option value="${v}" ${s.elasticity === v ? "selected" : ""}>${v === 0 ? "None (₹4.5L closes like ₹93k)" : v}</option>`).join("")}</select></label>
         <label>Cold outbound converts (brand to win)<select name="coldConv">${[["", "History: 0 of 148 (0.67% planning)"], ["0.03", "3% (new packages work)"], ["0.08", "8%"]].map(([v, t]) => `<option value="${v}" ${String(s.coldConv ?? "") === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
@@ -291,18 +291,18 @@ function plan27() {
   ${p27learningPanel()}
   <section class="panel">
     <div class="panel-h"><h2>By segment</h2><span class="muted small">expected values for the selected case</span></div>
-    <div class="scroll"><table class="tbl"><thead><tr><th>Segment</th><th class="num">Prospects</th><th class="num">Warm intros</th><th class="num">Inbound</th><th class="num">Cold worked</th><th class="num">Package</th><th class="num">Cash before fest</th><th>Latest signing (full amount by opening · by T-7)</th></tr></thead>
-    <tbody>${segRows.map(({ g, a, cash, sb: x }) => `<tr><td><b>${esc(g.name)}</b></td><td class="num">${int(a?.universe ?? 0)}</td><td class="num">${a ? a.warm.toFixed(1) : "–"}</td><td class="num">${a ? a.inbound.toFixed(1) : "–"}</td><td class="num">${a ? a.cold.toFixed(0) : "–"}</td><td class="num">${esc(lakh(sc.gccMode && g.key === "gcc" ? sc.gccMode : g.deal[1]))}</td><td class="num"><b>${cash !== undefined ? esc(lakhs(cash)) : "–"}</b></td><td>${esc(dateLabel(x.forFest))} · ${esc(dateLabel(x.forT7))} <span class="muted small">(${int(x.lag)} d from signing to last payment)</span></td></tr>`).join("")}</tbody></table></div>
-    <p class="small muted">Warm intros and inbound leads are worked first (they convert), then cold prospects by expected collectible cash per hour until the 720 growth hours run out. National brands are excluded from the core forecast (opportunistic, warm intros only).</p>
+    <div class="scroll"><table class="tbl"><thead><tr><th>Segment</th><th class="num">Prospects</th><th class="num">Warm intros</th><th class="num">Inbound</th><th class="num">Cold worked</th><th class="num">Package</th><th class="num">Cash before fest</th><th>Latest signing for the full amount by opening (typical · conservative)</th></tr></thead>
+    <tbody>${segRows.map(({ g, a, cash, sb: x }) => `<tr><td><b>${esc(g.name)}</b></td><td class="num">${int(a?.universe ?? 0)}</td><td class="num">${a ? a.warm.toFixed(1) : "–"}</td><td class="num">${a ? a.inbound.toFixed(1) : "–"}</td><td class="num">${a ? a.cold.toFixed(0) : "–"}</td><td class="num">${esc(lakh(sc.gccMode && g.key === "gcc" ? sc.gccMode : g.deal[1]))}</td><td class="num"><b>${cash !== undefined ? esc(lakhs(cash)) : "–"}</b></td><td>${esc(dateLabel(x.forFest))} · ${x.conservativeBeforeStart ? `<span class="neg">not possible</span>` : esc(dateLabel(x.conservative))} <span class="muted small">(${int(x.lag)} d typical, ${int(x.lagConservative)} d conservative from signing to last payment; by T-7: ${esc(dateLabel(x.forT7))})</span></td></tr>`).join("")}</tbody></table></div>
+    <p class="small muted">All work (warm intros, inbound leads, cold prospects in each segment) is ranked by expected collectible pre-fest cash per hour and done in that order until the ${int(Math.round(r?.growthHours ?? 720))} growth hours run out, in the plan and in every simulated season. Conservative deadlines assume the slowest onboarding, the longest term in the mix (45 days on current terms) and a 10-day late payment. National brands are excluded from the core forecast (opportunistic, warm intros only).</p>
   </section>
   <section class="grid2">
     <div class="panel prose">
       <h2>What the model says</h2>
       <ul>
         <li><b>Signed value is close to the earlier plan; cash is not.</b> The base case signs about ${r ? esc(lakhs(r.signedP50)) : "–"} (earlier: ₹34.8L from 18 wins), but on today's payment behaviour only about half arrives before 15 Feb, because GCC onboarding (10-20 business days) and 30-45 day terms push money past the fest.</li>
-        <li><b>Hours, not prospects, are the binding constraint.</b> At historical effort per brand, 720 growth hours work about 140 of 400 prospects. A bigger list changes nothing unless effort per prospect falls or conversion rises.</li>
+        <li><b>Warm-intro supply, not hours, is the binding constraint.</b> 720 growth hours already cover every warm intro and inbound lead; the rest goes to cold outreach (about 184 of 400 prospects worked). Working 20 h/week instead of 15 adds about 120 more cold prospects but only about ₹0.1L, because cold converted 0 of 148 brands in 2025.</li>
         <li><b>Warm intros are the engine.</b> Warm converted 17 of 27 brands; cold converted 0 of 148. Raising intro supply from 0.59 to about 1 per person per week is the single largest lever, then advances and Net 15, then vendor documents at signing.</li>
-        <li><b>Deadlines are early.</b> On current terms GCC deals must sign by mid-December to pay before opening; with 50% advance, Net 15 and documents at signing that moves to mid-January.</li>
+        <li><b>Deadlines are early.</b> On current terms a GCC deal must typically sign by about 24 Dec to pay in full before opening; on the conservative path (slow onboarding, 45-day terms, a late payment) it cannot pay in full in time at all. With 50% advance, Net 15 and documents at signing: typical 15 Jan, conservative 5 Jan.</li>
       </ul>
     </div>
     <div class="panel prose">
@@ -440,7 +440,7 @@ function weeklyMoves(d) {
   const hasDeadline = d.pipeline.some((r) => r.days_left_to_sign !== undefined);
   if (hasDeadline && preFest) {
     const soon = d.pipeline.filter((r) => r.support_type === "cash" && r.days_left_to_sign !== null && r.days_left_to_sign >= 0 && r.days_left_to_sign <= 10).sort((a, b) => a.days_left_to_sign - b.days_left_to_sign);
-    if (soon.length) moves.push({ impact: sum(soon, "weighted_value"), tag: "Closing", sim: true,
+    if (soon.length) moves.push({ impact: sum(soon, soon[0].expected_collectible_inr !== undefined ? "expected_collectible_inr" : "weighted_value"), tag: "Closing", sim: true,
       title: `Close ${soon.length} deal(s) before their cash deadline`,
       why: `Signed after these dates, the money arrives after the fest: ${list(soon, (r) => `${r.brand_name} by ${dateLabel(r.sign_by)} (${pct(r.p_confirm)} likely, ${lakh(r.proposed_value_inr)})`)}.`,
       task: { title: `Close ${soon[0].brand_name} by ${dateLabel(soon[0].sign_by)} (cash deadline)`, owner_id: ownerId(soon[0].owner_name), opportunity_id: soon[0].opportunity_id } });
@@ -459,7 +459,7 @@ function weeklyMoves(d) {
       task: { title: `Pause ${stops[0].campaign_name}; shift its hours to Warm Partner Introductions`, owner_id: stops[0].owner_id, campaign_id: stops[0].campaign_id } });
   }
   const stale = d.pipeline.filter((r) => r.stale && r.support_type === "cash" && (r.days_left_to_sign === undefined || r.days_left_to_sign === null || r.days_left_to_sign >= 0));
-  if (stale.length && preFest) moves.push({ impact: sum(stale, "weighted_value"), tag: "Pipeline",
+  if (stale.length && preFest) moves.push({ impact: sum(stale, stale[0].expected_collectible_inr !== undefined ? "expected_collectible_inr" : "weighted_value"), tag: "Pipeline",
     title: `Re-engage ${stale.length} idle deal(s) worth ${lakh(sum(stale, "proposed_value_inr"))}`,
     why: `No stage change in more than 14 days: ${list(stale, (r) => `${r.brand_name} (${int(r.days_in_stage)} d)`)}. Idle deals convert less often.`,
     task: { title: `Re-engage idle deals: ${list(stale, (r) => r.brand_name, 2)}`, owner_id: ownerId(stale[0].owner_name), opportunity_id: stale[0].opportunity_id } });
@@ -491,7 +491,7 @@ function plan(d) {
   const opt = (vals, cur, fmt) => vals.map((v) => `<option value="${v}" ${String(cur ?? "") === String(v) ? "selected" : ""}>${esc(fmt(v))}</option>`).join("");
   const bt = P.bt;
   return `
-  <div class="note-sim">${sim()} Policy what-ifs on the simulated payment model, from data visible on ${esc(dateLabel(state.asOf))}. Each lever changes when signed money arrives, or how likely a deal is to sign. Targets come from the Bengaluru 2027 plan model (base ${esc(lakh(k.cash_target_base))}), so this compares the 2025 pipeline with the new plan's bar.</div>
+  <div class="note-sim">${sim()} Policy what-ifs on the simulated payment model, from data visible on ${esc(dateLabel(state.asOf))}. Each lever changes when signed money arrives, or how likely a deal is to sign. Results are compared with today's policy only (the 2025 season had no cash target; 2027 targets belong to the 2027 plan).</div>
   <section class="grid2">
     <div class="panel">
       <div class="panel-h"><h2>Levers</h2></div>
@@ -514,7 +514,7 @@ function plan(d) {
         <div class="arrow">→</div>
         <div><span class="muted small">With levers</span><b class="${r.delta_p50_inr >= 0 ? "pos" : "neg"}">${esc(lakh(r.with_levers.p50_inr))}</b><span class="small muted">P10 ${esc(lakh(r.with_levers.p10_inr))} · P90 ${esc(lakh(r.with_levers.p90_inr))}</span></div>
       </div>
-      <p class="big ${r.delta_p50_inr >= 0 ? "pos" : "neg"}">${r.delta_p50_inr >= 0 ? "+" : ""}${esc(lakh(r.delta_p50_inr))} <span class="muted small">P50 change · P(hit base) ${esc(pct(r.current.p_hit_base))} → ${esc(pct(r.with_levers.p_hit_base))} · expected new deals ${esc(r.current.expected_new_deals)} → ${esc(r.with_levers.expected_new_deals)}</span></p>
+      <p class="big ${r.delta_p50_inr >= 0 ? "pos" : "neg"}">${r.delta_p50_inr >= 0 ? "+" : ""}${esc(lakh(r.delta_p50_inr))} <span class="muted small">P50 change · expected new deals ${esc(r.current.expected_new_deals)} → ${esc(r.with_levers.expected_new_deals)}</span></p>
       <h3 class="small">Each lever alone</h3>
       ${barRows(r.lever_effects.map((e) => ({ label: e.label, value: e.delta_p50_inr })), { format: (v) => `${v >= 0 ? "+" : ""}${lakh(v)}`, max: Math.max(1, ...r.lever_effects.map((e) => Math.abs(e.delta_p50_inr))), colorFor: (x) => (x.value >= 0 ? "var(--good)" : "var(--bad)") })}
       <p class="small muted">${esc(r.note)} ${esc(r.assumptions.join(" "))}</p>` : `<p class="muted">Pick levers and run the simulation. Suggested first test: 50% advance, 15-day terms, documents at signing.</p>`}
@@ -589,19 +589,20 @@ function pipeline(d) {
       ${barRows(byStage.map((b) => ({ label: `${b.label} (${b.n})`, value: b.value })), { format: lakh })}</div>
     <div class="panel"><div class="panel-h"><h2>Idle deals</h2><span class="muted small">more than 14 days in the same stage</span></div>
       <p class="big">${int(stale.length)} <span class="muted">deals · ${esc(lakh(stale.reduce((a, r) => a + Number(r.proposed_value_inr || 0), 0)))}</span></p>
-      <p class="muted small">P(confirm) is the win rate of the deal's channel group (cold / warm / inbound) on deals resolved so far, with a Beta(1,1) prior, x0.6 if idle. "Cash deadline" is the last day to sign for the first payment to land before the fest. "Pays before fest?" assumes the deal is signed now, then median days to confirm, onboarding and terms from the ${sim()} model. Deals that cannot pay in time are still worth closing, but not for the pre-fest cash goal.</p></div>
+      <p class="muted small">P(confirm) is the win rate of the deal's channel group (cold / warm / inbound) on deals resolved so far, with a Beta(1,1) prior, x0.6 if idle. Rows are ranked by <b>pre-fest cash per hour</b>: P(confirm) x the part of the deal that arrives before the fest if signed today, divided by the selling hours still needed at its stage ${assumption()}. "Cash deadline" is the last day to sign for the first payment to land before the fest: typical (this deal's simulated onboarding and terms, paid on time) and safe (slowest onboarding, longest terms, 10 days late). "Pays before fest?" assumes the deal is signed now, then median days to confirm, onboarding and terms from the ${sim()} model. Deals that cannot pay in time are still worth closing, but not for the pre-fest cash goal.</p></div>
   </section>
   <div class="panel">
     <div class="panel-h"><h2>Open pipeline</h2><button class="btn" id="add-opp">+ Add opportunity</button></div>
     <div class="scroll"><table class="tbl">
-      <thead><tr><th>Brand</th><th>Campaign</th><th>Owner</th><th>Stage</th><th class="num">Value</th><th class="num">Days in stage</th><th class="num">P(confirm)</th><th class="num">Weighted</th><th>Pays before fest?</th><th>Cash deadline</th><th></th></tr></thead>
+      <thead><tr><th>Brand</th><th>Campaign</th><th>Owner</th><th>Stage</th><th class="num">Value</th><th class="num">Days in stage</th><th class="num">P(confirm)</th><th class="num">Weighted</th><th class="num">Pre-fest cash / h</th><th>Pays before fest?</th><th>Cash deadline (typical · safe)</th><th></th></tr></thead>
       <tbody>${rows.length ? rows.map((r) => `<tr class="${r.stale ? "stale" : ""}">
         <td><b>${esc(r.brand_name)}</b><div class="muted small">${esc(r.opportunity_id)} · ${esc(r.support_type)}</div></td><td>${esc(r.campaign_name)}</td><td>${esc(r.owner_name)}</td>
         <td>${badge(stageLabel(r.stage))}</td><td class="num">${esc(inr(r.proposed_value_inr))}</td><td class="num">${int(r.days_in_stage)}</td>
         <td class="num">${esc(pct(r.p_confirm))}</td><td class="num">${esc(inr(r.weighted_value))}</td>
+        <td class="num">${r.cash_per_hour !== undefined ? `<b>${esc(inr(r.cash_per_hour))}</b><div class="muted small">${esc(inr(r.expected_collectible_inr))} over ${esc(Number(r.remaining_hours).toFixed(1))} h</div>` : "–"}</td>
         <td>${r.support_type !== "cash" ? badge("in-kind: ₹0", "neutral") : r.cash_before_fest_feasible ? badge(`yes · ${dateLabel(r.expected_cash_date)}`, "good") : badge(`no · ${dateLabel(r.expected_cash_date)}`, "bad")}</td>
-        <td>${r.sign_by ? (r.days_left_to_sign < 0 ? `<span class="muted small">passed ${esc(dateLabel(r.sign_by))}</span>` : `${esc(dateLabel(r.sign_by))} <span class="small ${r.days_left_to_sign <= 7 ? "neg" : "muted"}">(${int(r.days_left_to_sign)} d left)</span>`) : "–"}</td>
-        <td><button class="btn sm ghost" data-edit-deal="${esc(r.opportunity_id)}">Update</button></td></tr>`).join("") : `<tr><td colspan="11" class="muted center">No open opportunities as of this date.</td></tr>`}</tbody>
+        <td>${r.sign_by ? (r.days_left_to_sign < 0 ? `<span class="muted small">passed ${esc(dateLabel(r.sign_by))}</span>` : `${esc(dateLabel(r.sign_by))} <span class="small ${r.days_left_to_sign <= 7 ? "neg" : "muted"}">(${int(r.days_left_to_sign)} d left)</span>`) : "–"}${r.sign_by_conservative ? `<div class="small ${r.days_left_conservative < 0 ? "muted" : r.days_left_conservative <= 7 ? "neg" : "muted"}">safe: ${r.days_left_conservative < 0 ? `passed ${esc(dateLabel(r.sign_by_conservative))}` : `${esc(dateLabel(r.sign_by_conservative))} (${int(r.days_left_conservative)} d)`}</div>` : ""}</td>
+        <td><button class="btn sm ghost" data-edit-deal="${esc(r.opportunity_id)}">Update</button></td></tr>`).join("") : `<tr><td colspan="12" class="muted center">No open opportunities as of this date.</td></tr>`}</tbody>
     </table></div>
   </div>`;
 }
@@ -667,7 +668,7 @@ function cash(d) {
   <div class="note-sim">${sim()} The workbook has no invoices, payment dates or bank receipts. This ledger simulates each confirmed cash deal deterministically (advance %, payment terms, vendor onboarding, late payments) so the pre-fest cash goal can be managed. Override terms per deal to test collection strategies.</div>
   <section class="kpis">
     ${kpi("Signed cash", esc(lakh(k.sim_cash_signed)), "", `${int(rows.length)} confirmed cash deals`)}
-    ${kpi("Collected before fest", esc(lakh(k.sim_cash_collected_before_fest)), progress(k.sim_cash_collected_before_fest, k.cash_target_base), `2027 base target ${lakh(k.cash_target_base)}`)}
+    ${kpi("Collected before fest", esc(lakh(k.sim_cash_collected_before_fest)), progress(k.sim_cash_collected_before_fest, k.sim_cash_signed), "Share of signed cash (2025 had no cash target)")}
     ${kpi("Unpaid as of date", esc(lakh(k.sim_cash_unpaid)), "", "Signed, not yet received")}
     ${kpi("At risk (after fest)", `<span class="neg">${esc(lakh(k.sim_cash_at_risk))}</span>`, "", "Expected after 12 Apr 10:00")}
   </section>
@@ -678,8 +679,6 @@ function cash(d) {
         <div><span class="muted small">P10</span><b>${esc(lakh(f.p10_inr))}</b></div>
         <div><span class="muted small">P50</span><b>${esc(lakh(f.p50_inr))}</b></div>
         <div><span class="muted small">P90</span><b>${esc(lakh(f.p90_inr))}</b></div>
-        <div><span class="muted small">P(hit base ${esc(lakh(f.target_base_inr))})</span><b>${esc(pct(f.p_hit_base))}</b></div>
-        <div><span class="muted small">P(hit stretch ${esc(lakh(f.target_stretch_inr))})</span><b>${esc(pct(f.p_hit_stretch))}</b></div>
       </div>
       <p class="small">Already collected ${esc(lakh(f.already_collected_before_fest_inr))} · expected from signed-unpaid ${esc(lakh(f.expected_from_signed_unpaid_inr))} · expected from open pipeline ${esc(lakh(f.expected_from_open_pipeline_inr))}.</p>
       <details><summary>Top drivers and method</summary><ul class="small">${f.top_drivers.map((t) => `<li>${esc(t.brand_name)} (${esc(t.opportunity_id)}): ${esc(lakh(t.expected_cash_before_fest_inr))} expected</li>`).join("")}</ul><p class="small muted">${esc(f.method)}</p></details>` : `<p class="muted small">Simulates the rest of the season from data visible on ${esc(dateLabel(state.asOf))}: which open deals confirm (stage odds from history), when, and when each pays. Seeded, so results are reproducible.</p>`}

@@ -130,7 +130,7 @@ export async function forecastCash(ws: string, asOf: string, sims = 5000, target
   const data = await load(ws, asOf);
   const r = simulate(data, ws, asOf, sims, levers);
   const s = data.settings;
-  const base = target ?? Number(s.cash_target_base), stretch = Number(s.cash_target_stretch);
+  // The 2025 season had no cash target; 2027 plan targets are never compared with a 2025 forecast. Only a target the user supplies is tested.
   const pHit = (t: number) => round(r.totals.filter((x) => x >= t).length / sims, 4);
   const names: Record<string, string> = {};
   for (const x of [...data.opps, ...data.cash]) names[x.opportunity_id] = x.brand_name;
@@ -145,7 +145,8 @@ export async function forecastCash(ws: string, asOf: string, sims = 5000, target
     expected_new_confirmed_deals: round(r.expectedNewDeals, 1),
     p10_inr: Math.round(percentile(r.totals, 0.1)), p50_inr: Math.round(percentile(r.totals, 0.5)), p90_inr: Math.round(percentile(r.totals, 0.9)),
     mean_inr: Math.round(r.totals.reduce((a, b) => a + b, 0) / sims),
-    target_base_inr: base, p_hit_base: pHit(base), target_stretch_inr: stretch, p_hit_stretch: pHit(stretch),
+    ...(target ? { custom_target_inr: target, p_hit_custom_target: pHit(target) } : {}),
+    note_targets: "The 2025 season had no cash target. The 2027 plan targets belong to a different season and are not compared with this forecast.",
     open_cash_opportunities: r.openCash.length, signed_unpaid_deals: r.unpaid.length,
     win_rates_by_channel: win, top_drivers: drivers,
     method: "Open cash deals confirm with probability drawn from Beta(won+1, lost+1) for their channel group (cold / warm / inbound), using only deals resolved by as_of; x0.6 if idle >14 days. Confirmation delay drawn from historical days-to-confirm; payment timing from the simulated advance / terms / onboarding / late mixes. Seeded, so the same inputs reproduce the same result.",
@@ -158,11 +159,10 @@ export async function planLevers(ws: string, asOf: string, levers: Levers, sims 
   sims = Math.max(500, Math.min(5000, Math.round(sims || 2000)));
   const data = await load(ws, asOf);
   const s = data.settings;
-  const base = Number(s.cash_target_base), stretch = Number(s.cash_target_stretch);
   const summary = (lv: Levers) => {
     const r = simulate(data, ws, asOf, sims, lv);
     return { p10_inr: Math.round(percentile(r.totals, 0.1)), p50_inr: Math.round(percentile(r.totals, 0.5)), p90_inr: Math.round(percentile(r.totals, 0.9)),
-      p_hit_base: round(r.totals.filter((x) => x >= base).length / sims, 4), expected_new_deals: round(r.expectedNewDeals, 1),
+      expected_new_deals: round(r.expectedNewDeals, 1),
       from_signed_inr: Math.round(r.fromSigned), from_pipeline_inr: Math.round(r.fromPipe), already_collected_inr: Math.round(r.alreadyCollected) };
   };
   const now = summary({});
@@ -174,7 +174,7 @@ export async function planLevers(ws: string, asOf: string, levers: Levers, sims 
     return { lever: k, label: LEVER_LABELS[k], value: v, p50_inr: r.p50_inr, delta_p50_inr: r.p50_inr - now.p50_inr };
   });
   const all = summary(levers);
-  return { provenance: "SIMULATED", as_of: asOf, sims, target_base_inr: base, target_stretch_inr: stretch, levers, current: now, with_levers: all,
+  return { provenance: "SIMULATED", as_of: asOf, sims, levers, current: now, with_levers: all,
     lever_effects: alone, delta_p50_inr: all.p50_inr - now.p50_inr,
     note: "Each lever is simulated alone (on the same random draws) and then all together; effects overlap, so they need not add up exactly.",
     assumptions: ["SIMULATED payment timing.", `Extra advance demanded lowers win probability by ${ADVANCE_DRAG * 100}% per 100 pp (ASSUMPTION).`, "Renegotiated signed deals pay no earlier than 2 days after the dashboard date."] };

@@ -1,0 +1,368 @@
+{
+ "sign_by_base": {
+  "GCCs / Tech hiring": {
+   "lag_days_typical": 52.0,
+   "lag_days_conservative": 84.0,
+   "sign_by_typical": "2026-12-24",
+   "sign_by_conservative": "2026-11-22",
+   "sign_by_typical_t7": "2026-12-17",
+   "sign_by_conservative_t7": "2026-11-15",
+   "conservative_before_selling_starts": true
+  },
+  "Startups / D2C": {
+   "lag_days_typical": 38.0,
+   "lag_days_conservative": 65.8,
+   "sign_by_typical": "2027-01-07",
+   "sign_by_conservative": "2026-12-10",
+   "sign_by_typical_t7": "2026-12-31",
+   "sign_by_conservative_t7": "2026-12-03",
+   "conservative_before_selling_starts": false
+  },
+  "Local businesses": {
+   "lag_days_typical": 33.1,
+   "lag_days_conservative": 60.2,
+   "sign_by_typical": "2027-01-11",
+   "sign_by_conservative": "2026-12-15",
+   "sign_by_typical_t7": "2027-01-04",
+   "sign_by_conservative_t7": "2026-12-08",
+   "conservative_before_selling_starts": false
+  },
+  "VC / Portfolio": {
+   "lag_days_typical": 41.5,
+   "lag_days_conservative": 70.0,
+   "sign_by_typical": "2027-01-03",
+   "sign_by_conservative": "2026-12-06",
+   "sign_by_typical_t7": "2026-12-27",
+   "sign_by_conservative_t7": "2026-11-29",
+   "conservative_before_selling_starts": false
+  }
+ },
+ "sign_by_stretch": {
+  "GCCs / Tech hiring": {
+   "lag_days_typical": 30.0,
+   "lag_days_conservative": 40.0,
+   "sign_by_typical": "2027-01-15",
+   "sign_by_conservative": "2027-01-05",
+   "sign_by_typical_t7": "2027-01-08",
+   "sign_by_conservative_t7": "2026-12-29",
+   "conservative_before_selling_starts": false
+  },
+  "Startups / D2C": {
+   "lag_days_typical": 20.2,
+   "lag_days_conservative": 30.2,
+   "sign_by_typical": "2027-01-24",
+   "sign_by_conservative": "2027-01-14",
+   "sign_by_typical_t7": "2027-01-17",
+   "sign_by_conservative_t7": "2027-01-07",
+   "conservative_before_selling_starts": false
+  },
+  "Local businesses": {
+   "lag_days_typical": 1.0,
+   "lag_days_conservative": 11.0,
+   "sign_by_typical": "2027-02-13",
+   "sign_by_conservative": "2027-02-03",
+   "sign_by_typical_t7": "2027-02-06",
+   "sign_by_conservative_t7": "2027-01-27",
+   "conservative_before_selling_starts": false
+  },
+  "VC / Portfolio": {
+   "lag_days_typical": 23.0,
+   "lag_days_conservative": 33.0,
+   "sign_by_typical": "2027-01-22",
+   "sign_by_conservative": "2027-01-12",
+   "sign_by_typical_t7": "2027-01-15",
+   "sign_by_conservative_t7": "2027-01-05",
+   "conservative_before_selling_starts": false
+  }
+ },
+ "base": {
+  "cash_p10": 979162.7211526895,
+  "cash_p50": 1776060.7182633053,
+  "cash_p90": 2730510.3839648063,
+  "signed_p50": 3682518.761764149,
+  "wins_p50": 20,
+  "collect_ratio_mean": 0.4871781790831377,
+  "p_hit_28L": 0.0831,
+  "p_hit_42L": 0.0018,
+  "prospects_worked": 184.0,
+  "growth_hours_planned": 720.0,
+  "ops_hours_needed_mean": 81.9,
+  "p_ops_overload": 0.0,
+  "ops_queue_delay_days_mean": 0.19
+ },
+ "stretch": {
+  "cash_p10": 2793791.8458937462,
+  "cash_p50": 4190884.6794769336,
+  "cash_p90": 5785759.278701303,
+  "signed_p50": 6138203.651331926,
+  "wins_p50": 33,
+  "collect_ratio_mean": 0.6839232160522299,
+  "p_hit_28L": 0.8989,
+  "p_hit_42L": 0.4977,
+  "prospects_worked": 205.5,
+  "growth_hours_planned": 720.0,
+  "ops_hours_needed_mean": 131.4,
+  "p_ops_overload": 0.0001,
+  "ops_queue_delay_days_mean": 0.44
+ },
+ "ranking_base": [
+  {
+   "segment": "Startups / D2C",
+   "channel": "warm",
+   "cash_per_hour": 9858.73,
+   "collect_fraction": 0.604681
+  },
+  {
+   "segment": "VC / Portfolio",
+   "channel": "warm",
+   "cash_per_hour": 8919.41,
+   "collect_fraction": 0.477587
+  },
+  {
+   "segment": "Startups / D2C",
+   "channel": "inbound",
+   "cash_per_hour": 7263.69,
+   "collect_fraction": 0.604681
+  },
+  {
+   "segment": "VC / Portfolio",
+   "channel": "inbound",
+   "cash_per_hour": 6571.61,
+   "collect_fraction": 0.477587
+  },
+  {
+   "segment": "Local businesses",
+   "channel": "warm",
+   "cash_per_hour": 4839.24,
+   "collect_fraction": 0.809651
+  },
+  {
+   "segment": "GCCs / Tech hiring",
+   "channel": "warm",
+   "cash_per_hour": 4001.41,
+   "collect_fraction": 0.225375
+  },
+  {
+   "segment": "Local businesses",
+   "channel": "inbound",
+   "cash_per_hour": 3565.44,
+   "collect_fraction": 0.809651
+  },
+  {
+   "segment": "GCCs / Tech hiring",
+   "channel": "inbound",
+   "cash_per_hour": 2948.14,
+   "collect_fraction": 0.225375
+  },
+  {
+   "segment": "Startups / D2C",
+   "channel": "cold",
+   "cash_per_hour": 223.05,
+   "collect_fraction": 0.604681
+  },
+  {
+   "segment": "VC / Portfolio",
+   "channel": "cold",
+   "cash_per_hour": 201.8,
+   "collect_fraction": 0.477587
+  },
+  {
+   "segment": "Local businesses",
+   "channel": "cold",
+   "cash_per_hour": 109.49,
+   "collect_fraction": 0.809651
+  },
+  {
+   "segment": "GCCs / Tech hiring",
+   "channel": "cold",
+   "cash_per_hour": 90.53,
+   "collect_fraction": 0.225375
+  }
+ ],
+ "allocation_base": {
+  "GCCs / Tech hiring": {
+   "warm": 8.2895,
+   "inbound": 2.9825,
+   "cold": 0.0
+  },
+  "Startups / D2C": {
+   "warm": 12.4342,
+   "inbound": 4.4737,
+   "cold": 137.5658
+  },
+  "Local businesses": {
+   "warm": 9.9474,
+   "inbound": 3.5789,
+   "cold": 0.0
+  },
+  "VC / Portfolio": {
+   "warm": 2.4868,
+   "inbound": 0.8947,
+   "cold": 13.2749
+  }
+ },
+ "allocation_stretch": {
+  "GCCs / Tech hiring": {
+   "warm": 14.9211,
+   "inbound": 2.9825,
+   "cold": 0.0
+  },
+  "Startups / D2C": {
+   "warm": 22.0832,
+   "inbound": 4.414,
+   "cold": 145.7809
+  },
+  "Local businesses": {
+   "warm": 17.9053,
+   "inbound": 3.5789,
+   "cold": 0.0
+  },
+  "VC / Portfolio": {
+   "warm": 4.7747,
+   "inbound": 0.9544,
+   "cold": 0.0
+  }
+ },
+ "results": [
+  {
+   "name": "capacity: base plan hours <= available",
+   "pass": true,
+   "detail": "720.0 of 720"
+  },
+  {
+   "name": "capacity: base no simulated season over capacity",
+   "pass": true,
+   "detail": "max 720.0"
+  },
+  {
+   "name": "capacity: stretch plan hours <= available",
+   "pass": true,
+   "detail": "720.0 of 720"
+  },
+  {
+   "name": "capacity: stretch no simulated season over capacity",
+   "pass": true,
+   "detail": "max 720.0"
+  },
+  {
+   "name": "capacity: warm x10 plan hours <= available",
+   "pass": true,
+   "detail": "720.0 of 720"
+  },
+  {
+   "name": "capacity: warm x10 no simulated season over capacity",
+   "pass": true,
+   "detail": "max 720.0"
+  },
+  {
+   "name": "calibration: 2027 hours do not change effort per brand",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "name": "calibration: 20 h/week works more prospects than 15",
+   "pass": true,
+   "detail": "184.0 -> 306.5"
+  },
+  {
+   "name": "calibration: 20 h/week has 960 growth hours",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "name": "ranking: sorted by collectible cash per hour",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "name": "ranking: GCC cold has higher signed value/hour but lower collectible cash/hour than D2C cold",
+   "pass": true,
+   "detail": "GCC 402 signed / 91 cash; D2C 369 / 223"
+  },
+  {
+   "name": "deadlines: base conservative never later than typical",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "name": "deadlines: stretch conservative never later than typical",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "name": "ops: zero ops people -> no cash collected, overload flagged",
+   "pass": true,
+   "detail": "wins P50 20, cash P90 0.0"
+  },
+  {
+   "name": "ops: 20 h per deal overloads stretch and lowers cash",
+   "pass": true,
+   "detail": "P(overload) 1.00, delay 43.06 d"
+  },
+  {
+   "name": "edge: zero growth execs -> nothing worked, no cash",
+   "pass": true,
+   "detail": "hours 0.0, cash P90 0.0"
+  },
+  {
+   "name": "edge: zero hours per week -> no cash",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "name": "edge: warm x10 capped by capacity and prospects",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "name": "edge: 180-day terms, no advance -> only prepaid local cash arrives",
+   "pass": true,
+   "detail": "290968 vs 100% upfront 2754658"
+  },
+  {
+   "name": "edge: 100% upfront collects at least as much as current terms",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "name": "invalid input rejected: negative hours",
+   "pass": true,
+   "detail": "hours_per_person_week must be between 0 and 60 (got -5)"
+  },
+  {
+   "name": "invalid input rejected: NaN hours",
+   "pass": true,
+   "detail": "hours_per_person_week must be a finite number"
+  },
+  {
+   "name": "invalid input rejected: terms 500 days",
+   "pass": true,
+   "detail": "Startups / D2C terms must be between 0 and 180 (got 500)"
+  },
+  {
+   "name": "invalid input rejected: advance 150%",
+   "pass": true,
+   "detail": "Startups / D2C advance must be between 0 and 100 (got 150)"
+  },
+  {
+   "name": "invalid input rejected: deal low > mode",
+   "pass": true,
+   "detail": "Startups / D2C deal must satisfy low <= mode <= high"
+  },
+  {
+   "name": "invalid input rejected: negative warm multiplier",
+   "pass": true,
+   "detail": "warm_mult must be between 0 and 10 (got -1)"
+  },
+  {
+   "name": "invalid input rejected: unknown terms",
+   "pass": true,
+   "detail": "terms must be 'current' or 'proposed'"
+  },
+  {
+   "name": "invalid input rejected: string hours",
+   "pass": true,
+   "detail": "hours_per_person_week must be a finite number"
+  }
+ ]
+}

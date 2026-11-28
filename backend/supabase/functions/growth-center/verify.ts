@@ -70,3 +70,124 @@ export function verify(texts: string[], allowed: number[]): Verification {
   }
   return { checked: found.length, verified: ok, unverified: [...new Set(bad)], status: found.length === 0 ? "no_numbers" : bad.length ? "unverified" : "verified" };
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Binding check (28 Nov audit). A number can be correct and still be attached to the wrong entity, date or
+// denominator ("Riya has 6 deals" when 6 is Nisha's). This check is deliberately lenient: it only flags a number
+// when the tool results show it belongs to a DIFFERENT entity / date / denominator and nowhere to the one named.
+// ---------------------------------------------------------------------------------------------------------------
+type Obj = Record<string, unknown>;
+const LABEL_KEYS = ["group_label", "group", "brand_name", "owner_name", "campaign_name", "name"];
+const GENERIC = new Set(["all", "none", "total", "cash", "in_kind", "unknown", "planned", "other"]);
+const MONTHS: Record<string, number> = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12 };
+
+interface Row { labels: string[]; nums: number[]; asOf: string | null; denom: string | null; decided: number | null; dates: string[] }
+const FEST_DATES = ["2025-04-12", "2027-02-15"]; // a sentence naming the fest date is about a deadline, not a snapshot
+
+function numsOf(o: Obj): number[] {
+  const out: number[] = [];
+  for (const v of Object.values(o)) {
+    if (typeof v === "number" && Number.isFinite(v)) out.push(v);
+    else if (typeof v === "string" && /^-?\d+(\.\d+)?$/.test(v)) out.push(Number(v));
+  }
+  return out;
+}
+
+function collectRows(results: unknown[]): { rows: Row[]; free: number[]; freeDated: { n: number; asOf: string | null; dates: string[] }[] } {
+  const rows: Row[] = [], free: number[] = [], freeDated: { n: number; asOf: string | null; dates: string[] }[] = [];
+  const walk = (v: unknown, asOf: string | null, denom: string | null, ownerGroup: boolean) => {
+    if (Array.isArray(v)) { for (const x of v) walk(x, asOf, denom, ownerGroup); return; }
+    if (!v || typeof v !== "object") return;
+    const o = v as Obj;
+    const a = typeof o.as_of === "string" ? o.as_of : asOf;
+    const d = typeof o.denominator === "string" ? o.denominator : denom;
+    const og = o.group_by === "owner" || ownerGroup;
+    const labels: string[] = [];
+    for (const k of LABEL_KEYS) {
+      const s = o[k];
+      if (typeof s === "string" && s.length >= 3 && !GENERIC.has(s.toLowerCase())) {
+        labels.push(s.toLowerCase());
+        if ((k === "owner_name" || (og && (k === "group_label" || k === "group"))) && s.includes(" ")) labels.push(s.split(" ")[0].toLowerCase());
+      }
+    }
+    const nums = numsOf(o);
+    const decided = typeof o.win_rate_decided === "number" ? o.win_rate_decided : null;
+    const dates = Object.entries(o).filter(([k, x]) => k !== "as_of" && typeof x === "string" && /^\d{4}-\d{2}-\d{2}/.test(x)).map(([, x]) => String(x).slice(0, 10));
+    if (labels.length) rows.push({ labels, nums, asOf: a, denom: d, decided, dates });
+    else {
+      free.push(...nums); freeDated.push(...nums.map((n) => ({ n, asOf: a, dates })));
+      // unlabelled rate objects (overall / totals) still carry their denominator and win-rate meaning
+      if ((d && typeof o.rate === "number") || decided !== null) rows.push({ labels: [], nums, asOf: a, denom: d, decided, dates });
+    }
+    for (const x of Object.values(o)) if (x && typeof x === "object") walk(x, a, d, og);
+  };
+  for (const r of results) walk(r, null, null, false);
+  return { rows, free, freeDated };
+}
+
+const close = (a: number, b: number) => Math.abs(a - b) <= Math.max(Math.abs(b) * 0.006, Math.abs(a) < 1 ? 0.0051 : 0.51);
+const matchesN = (n: number, pct: boolean, arr: number[]) => arr.some((x) => close(n, x) || (pct && (close(n / 100, x) || Math.abs(x * 100 - n) <= 0.51)));
+
+function datesIn(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(/\b(20\d{2})-(\d{2})-(\d{2})\b/g)) out.push(`${m[1]}-${m[2]}-${m[3]}`);
+  for (const m of text.matchAll(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?(?:\s*,?\s*(20\d{2}))?/gi)) out.push(`${m[3] ?? "2025"}-${String(MONTHS[m[2].toLowerCase()]).padStart(2, "0")}-${m[1].padStart(2, "0")}`);
+  for (const m of text.matchAll(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s*,?\s*(20\d{2}))?/gi)) out.push(`${m[3] ?? "2025"}-${String(MONTHS[m[1].toLowerCase()]).padStart(2, "0")}-${m[2].padStart(2, "0")}`);
+  return [...new Set(out)];
+}
+
+const DENOM_WORDS: Record<string, RegExp> = {
+  outreach_sent: /\b(sends?|sent|emails?|messages?)\b/i,
+  brands_touched: /\bbrands?\b/i,
+  opportunities: /\bopportunit/i,
+  meetings_held: /\bmeetings?\b/i,
+};
+
+export function bindingCheck(answer: string, results: unknown[]): string[] {
+  const { rows, free, freeDated } = collectRows(results);
+  if (!rows.length && !freeDated.length) return [];
+  const vocab = [...new Set(rows.flatMap((r) => r.labels))].sort((a, b) => b.length - a.length);
+  const issues: string[] = [];
+  const sentences = answer.split(/(?<=[.!?])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
+  for (const sen of sentences) {
+    const low = sen.toLowerCase();
+    // entities named in the sentence (longest match first, so "brand leader linkedin" wins over "linkedin")
+    let rest = low; const named: string[] = [];
+    for (const e of vocab) { const re = new RegExp(`\\b${e.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`); if (re.test(rest)) { named.push(e); rest = rest.replace(re, " "); } }
+    const nums = extractNumbers(sen).filter((x) => !(x.value === 100 || x.value === 10 || x.value === 95 || x.value === 14));
+    const dates = datesIn(sen).filter((x) => !FEST_DATES.includes(x));
+    for (const { token, value, pct } of nums) {
+      const holders = rows.filter((r) => matchesN(value, pct, r.nums));
+      const freeHits = freeDated.filter((f) => matchesN(value, pct, [f.n]));
+      if (!holders.length && !freeHits.length) continue; // numeric check handles numbers that appear nowhere
+      // 1) entity
+      if (named.length === 1) {
+        const e = named[0];
+        const own = holders.some((r) => r.labels.includes(e));
+        if (!own && !matchesN(value, pct, free)) {
+          const other = holders.find((r) => r.labels.length && !r.labels.includes(e));
+          if (other) issues.push(`"${token}" is stated for ${e}, but the tool results give it for ${other.labels[0]}`);
+        }
+      }
+      // 2) date
+      // a date that is itself a field of the record (a deadline, a payment date) is not a snapshot date
+      if (dates.length && !holders.some((r) => r.dates.some((x) => dates.includes(x))) && !freeHits.some((f) => f.dates.some((x) => dates.includes(x)))) {
+        const all = [...holders.map((r) => r.asOf), ...freeHits.map((f) => f.asOf)];
+        if (all.length && all.every((x) => x) && !all.some((x) => dates.includes(x as string))) issues.push(`"${token}" is stated for ${dates.join(", ")}, but the tool results give it as of ${[...new Set(all)].join(", ")}`);
+      }
+      // 3) denominator of a rate
+      if (pct) {
+        const rate = holders.find((r) => r.denom && DENOM_WORDS[r.denom]);
+        if (rate && !DENOM_WORDS[rate.denom as string].test(rest)) { // entity names removed first ("Brand Discovery Email" is not "brands")
+          const wrong = Object.entries(DENOM_WORDS).find(([k, re]) => k !== rate.denom && re.test(rest));
+          if (wrong) issues.push(`"${token}" is a rate over ${rate.denom}, but the sentence describes it as a share of ${wrong[0]}`);
+        }
+        const isDecided = rows.some((r) => r.decided !== null && Math.abs((r.decided as number) * 100 - value) <= 0.51);
+        if (isDecided && /\bof (all |the |our )?(\d+ )?(open |total )?opportunit/i.test(sen) && !/decided|closed|resolved/i.test(sen)) {
+          issues.push(`"${token}" is the win rate of decided deals (won / won + lost + withdrawn), but the sentence describes it as a share of all opportunities`);
+        }
+      }
+    }
+  }
+  return [...new Set(issues)].slice(0, 6);
+}
