@@ -9,7 +9,7 @@ import { initChat, renderChat } from "./chat.js";
 const MIN = "2025-01-15", MAX = "2025-04-20", FEST = "2025-04-12";
 const TABS = [
   ["overview", "Overview"], ["campaigns", "Campaigns"], ["pipeline", "Pipeline"], ["deals", "Deals"],
-  ["plan27", "2027 plan"], ["cash", "Cash (sim)"], ["plan", "Cash levers"], ["tasks", "Tasks"], ["learning", "Learning"], ["rules", "Rules & assumptions"], ["activity", "Activity"], ["about", "How it works"],
+  ["plan27", "2027 plan"], ["cash", "Collections"], ["plan", "Cash levers"], ["tasks", "Tasks"], ["learning", "Learning"], ["rules", "Rules & assumptions"], ["activity", "Activity"], ["about", "How it works"],
 ];
 
 export const state = {
@@ -162,7 +162,7 @@ function overview(d) {
     <div>
       <p class="eyebrow">As of ${esc(dateLabel(state.asOf))} 2025 · ${daysToFest > 0 ? `${daysToFest} days to fest` : daysToFest === 0 ? "fest day" : `${-daysToFest} days after fest opened`}</p>
       <h1>${esc(headline)}</h1>
-      <p class="lede">${esc(lakh(k.confirmed_value))} confirmed value, of which ${esc(lakh(k.cash_type_value))} is cash-type. Simulated collections show ${esc(lakh(k.sim_cash_collected_before_fest))} in the bank before the fest (${esc(pct(cashShare))} of signed cash), against the 2027 plan's ${esc(lakh(k.cash_target_base))} base target (<a href="#plan27" data-goto-link>see the 2027 plan</a>).</p>
+      <p class="lede">${esc(lakh(k.confirmed_value))} signed (${esc(lakh(k.cash_type_value))} cash). ${esc(lakh(k.sim_cash_collected_before_fest))} collected before the fest so far, ${esc(pct(cashShare))} of signed cash ${sim()}. 2027 target: ${esc(lakh(k.cash_target_base))} base, ${esc(lakh(k.cash_target_stretch))} stretch (<a href="#plan27" data-goto-link>2027 plan</a>).</p>
     </div>
   </section>
   <section class="kpis">
