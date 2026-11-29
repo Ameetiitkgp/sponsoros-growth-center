@@ -45,3 +45,25 @@ Run `SRC_DIR=<folder with the dataset loaders> backend/sql/replay_local.sh [db_n
 - Limits are exact per rolling 60 seconds (one counter per second in `gc.rate_hits`). A 429 carries `Retry-After` with the exact wait. To see a bucket: `select * from gc.rate_hits where bucket like '%<ws>%' order by win`.
 - Rollback the limiter: `backend/sql/rollback/gc_25_down.sql` (to the gc_24 estimate) or `gc_24_down.sql` (to the gc_22 fixed window).
 - Daily purge (`maintenance` action from the keepalive workflow) removes Growth Center workspaces and hosted reviewer states (`sponsoros.workspace_state`, `hosted:*`) idle for 30 days. Check first with `select gc.purge_stale(30, true)`.
+
+## Backups (nightly, encrypted)
+
+`.github/workflows/backup.yml` dumps the `gc`, `src`, `sponsoros` and `supabase_migrations` schemas every night (02:47 IST)
+with the read-only role `gc_backup`, encrypts the file with AES-256 (the dump contains the confidential dataset), keeps it
+30 days as a workflow artifact, and proves it by restoring it into a fresh Postgres 17 and running the golden check.
+
+One-time setup (about 5 minutes):
+1. Supabase dashboard > SQL Editor > New query. Run, with a long random password of your own (letters and digits only):
+   `alter role gc_backup with login password 'PUT-A-LONG-RANDOM-PASSWORD-HERE';`
+2. Supabase dashboard > Connect (top bar) > Session pooler. Copy the URI. It looks like
+   `postgresql://postgres.vcuiutyfuuwgubfyvtjo:[YOUR-PASSWORD]@aws-...pooler.supabase.com:5432/postgres`.
+   Change `postgres.vcuiutyfuuwgubfyvtjo` to `gc_backup.vcuiutyfuuwgubfyvtjo` and `[YOUR-PASSWORD]` to the password from step 1.
+3. GitHub > the repository > Settings > Secrets and variables > Actions > New repository secret:
+   `BACKUP_DB_URL` = the URI from step 2; then another one, `BACKUP_PASSPHRASE` = a second long random phrase (20+ characters).
+   Keep a copy of the passphrase somewhere safe (a password manager): without it no backup can be decrypted.
+4. GitHub > Actions > nightly-backup > Run workflow. It should end green with "Restore test passed: 8 of 8".
+
+Restore: download the `encrypted-backup` artifact, then
+`gpg -d sponsoros-<date>.dump.gpg > restore.dump` (asks for the passphrase) and
+`pg_restore --no-owner --no-privileges -d <target database URL> restore.dump`.
+To switch backups off: `alter role gc_backup nologin;`

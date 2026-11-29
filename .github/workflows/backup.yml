@@ -1,0 +1,77 @@
+name: nightly-backup
+# Encrypted logical backup of the app's schemas (gc, src, sponsoros, supabase_migrations), kept 30 days as a workflow
+# artifact, plus a restore test into a fresh Postgres 17 that runs the golden-number check, so every backup is proven usable.
+# The dump contains the confidential dataset, so it is only ever stored encrypted (AES-256, passphrase in a secret).
+# Setup (one time, see docs/RUNBOOK.md "Backups"): repository secrets BACKUP_DB_URL and BACKUP_PASSPHRASE.
+on:
+  schedule:
+    - cron: "17 21 * * *"   # 02:47 IST
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      restoretest:
+        image: postgres:17
+        env: { POSTGRES_PASSWORD: restoretest }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      BACKUP_DB_URL: ${{ secrets.BACKUP_DB_URL }}
+      BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check setup
+        id: setup
+        run: |
+          if [ -z "$BACKUP_DB_URL" ] || [ -z "$BACKUP_PASSPHRASE" ]; then
+            echo "::warning::Backups are not set up yet: add the BACKUP_DB_URL and BACKUP_PASSPHRASE repository secrets (docs/RUNBOOK.md, Backups)."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            if [ ${#BACKUP_PASSPHRASE} -lt 20 ]; then echo "::error::BACKUP_PASSPHRASE must be at least 20 characters"; exit 1; fi
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install PostgreSQL 17 client
+        if: steps.setup.outputs.ready == 'true'
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsS -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client-17 >/dev/null
+          /usr/lib/postgresql/17/bin/pg_dump --version
+      - name: Dump, encrypt, discard plaintext
+        if: steps.setup.outputs.ready == 'true'
+        run: |
+          set -euo pipefail
+          B=/usr/lib/postgresql/17/bin
+          stamp=$(date -u +%Y%m%dT%H%MZ)
+          $B/pg_dump "$BACKUP_DB_URL" -Fc -n gc -n src -n sponsoros -n supabase_migrations --no-owner --no-privileges -f backup.dump
+          echo "entries: $($B/pg_restore --list backup.dump | grep -c . )"
+          printf '%s' "$BACKUP_PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --symmetric --cipher-algo AES256 -o "sponsoros-$stamp.dump.gpg" backup.dump
+          sha256sum "sponsoros-$stamp.dump.gpg" | tee "sponsoros-$stamp.sha256"
+          ls -l "sponsoros-$stamp.dump.gpg"
+          rm -f backup.dump
+      - name: Restore test (decrypt into a fresh Postgres 17 and run the golden check)
+        if: steps.setup.outputs.ready == 'true'
+        env: { PGPASSWORD: restoretest }
+        run: |
+          set -euo pipefail
+          B=/usr/lib/postgresql/17/bin; f=$(ls sponsoros-*.dump.gpg)
+          psql -h localhost -U postgres -q -c "create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls; create schema extensions; create extension pgcrypto with schema extensions;"
+          printf '%s' "$BACKUP_PASSPHRASE" | gpg --batch --pinentry-mode loopback --passphrase-fd 0 -d "$f" > restore.dump
+          $B/pg_restore -h localhost -U postgres -d postgres --no-owner --no-privileges --exit-on-error restore.dump
+          rm -f restore.dump
+          psql -h localhost -U postgres -At -f backend/sql/tests/golden_check.sql | tee golden.txt
+          if grep -q '|f$' golden.txt || [ "$(grep -c '|t$' golden.txt)" -ne 8 ]; then echo "::error::restored backup failed the golden check"; exit 1; fi
+          echo "Restore test passed: 8 of 8 golden rows on the restored copy."
+      - uses: actions/upload-artifact@v4
+        if: steps.setup.outputs.ready == 'true'
+        with:
+          name: encrypted-backup
+          path: |
+            sponsoros-*.dump.gpg
+            sponsoros-*.sha256
+          retention-days: 30
