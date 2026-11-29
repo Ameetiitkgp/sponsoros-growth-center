@@ -1,6 +1,10 @@
 // Thin client for the SponsorOS Growth Center API (Supabase Edge Function).
 // No secrets live in the browser: the function holds the database connection and the LLM key.
-export const API_URL = "https://vcuiutyfuuwgubfyvtjo.supabase.co/functions/v1/growth-center";
+// Run the function in the database's region (ap-south-1). Without this, a visitor far from Mumbai is served by a nearby
+// edge region and every database round trip crosses the world: measured from a US runner, a dashboard load took
+// 4.5 s by default and 1.0 s pinned (median of 6, see .github/workflows/latency.yml). A query parameter, not the
+// x-region header, so no CORS change is needed. No failover is lost: the database only lives in ap-south-1.
+export const API_URL = "https://vcuiutyfuuwgubfyvtjo.supabase.co/functions/v1/growth-center?forceFunctionRegion=ap-south-1";
 
 const WS_KEY = "sponsoros.gc.workspace";
 

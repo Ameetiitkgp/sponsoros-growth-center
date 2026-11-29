@@ -1,6 +1,6 @@
 // Live reviewer journeys. Each test uses its own browser context, so each gets its own isolated workspace (no login).
 import { test, expect } from "@playwright/test";
-import { openApp, waitLoaded, tabs, post, freshWs, GOLDEN_WS, AS_OF } from "./helpers";
+import { openApp, waitLoaded, tabs, post, freshWs, GOLDEN_WS, AS_OF, API } from "./helpers";
 
 test.describe("reviewer journeys (live)", () => {
   test("J1 opens with no login and shows an isolated demo workspace", async ({ page }) => {
@@ -8,6 +8,15 @@ test.describe("reviewer journeys (live)", () => {
     await waitLoaded(page);
     await expect(page.locator("input[type=password], form[action*=login]")).toHaveCount(0);
     await expect(page.locator("#ws-chip")).toHaveText(/^r-[0-9a-f]{16}$/);
+  });
+
+  test("J1b the app calls the API in the database region (ap-south-1)", async ({ page }) => {
+    const resp = page.waitForResponse((r) => r.url().includes("/functions/v1/growth-center") && r.request().method() === "POST");
+    await openApp(page);
+    const r = await resp;
+    expect(r.url()).toContain("forceFunctionRegion=ap-south-1");
+    expect((await r.allHeaders())["x-sb-edge-region"]).toBe("ap-south-1");
+    await waitLoaded(page);
   });
 
   test("J2 golden dataset values are intact (API and UI)", async ({ page, request }) => {
@@ -98,7 +107,7 @@ test.describe("reviewer journeys (live)", () => {
     expect(bad.status).toBe(400);
     const badWs = await post(request, { action: "bootstrap", ws: "x'; drop table gc.audit;--", as_of: AS_OF });
     expect(badWs.status).toBe(400);
-    const nul = await request.post("https://vcuiutyfuuwgubfyvtjo.supabase.co/functions/v1/growth-center", { data: "null", headers: { "content-type": "application/json" } });
+    const nul = await request.post(API, { data: "null", headers: { "content-type": "application/json" } });
     expect(nul.status()).toBe(400);
   });
 

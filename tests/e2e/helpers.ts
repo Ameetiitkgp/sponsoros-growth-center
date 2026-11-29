@@ -1,6 +1,8 @@
 import { expect, type Page, type APIRequestContext } from "@playwright/test";
 
-export const API = "https://vcuiutyfuuwgubfyvtjo.supabase.co/functions/v1/growth-center";
+export const API = "https://vcuiutyfuuwgubfyvtjo.supabase.co/functions/v1/growth-center?forceFunctionRegion=ap-south-1";
+// For page.route: match the endpoint whatever its query string (a string would be read as a glob).
+export const API_ROUTE = /\/functions\/v1\/growth-center(\?|$)/;
 export const GOLDEN_WS = "ci-golden-check";
 export const AS_OF = "2025-03-15";
 
