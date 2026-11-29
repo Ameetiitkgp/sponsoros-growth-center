@@ -44,7 +44,7 @@ jobs:
       - name: Scan full history for secrets and confidential data
         run: |
           set -e
-          pat='(AIza[0-9A-Za-z_-]{30,}|sb_secret_[A-Za-z0-9_-]{10,}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}|postgres(ql)?://[^[:space:]"]+:[^[:space:]"@]+@|-----BEGIN [A-Z ]*PRIVATE KEY-----|sk-[A-Za-z0-9]{32,}|ghp_[A-Za-z0-9]{30,}|service_role)'
+          pat='(AIza[0-9A-Za-z_-]{30,}|sb_secret_[A-Za-z0-9_-]{10,}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}|postgres(ql)?://[^[:space:]"]+:[^[:space:]"@]+@|-----BEGIN [A-Z ]*PRIVATE KEY-----|sk-[A-Za-z0-9]{32,}|ghp_[A-Za-z0-9]{30,}|SERVICE_ROLE_KEY[[:space:]]*[=:][[:space:]]*["'"'"']?[A-Za-z0-9_.-]{20,})'
           if git grep -nIE "$pat" $(git rev-list --all) -- . ':!.github/workflows/e2e.yml' ':!backend/supabase/tests/ops_test.ts' | head -20 | grep .; then echo "Possible secret found"; exit 1; fi
           if git ls-files | grep -Ei '\.(xlsx|csv|parquet|sqlite)$|sponsor.?dataset'; then echo "Dataset-like file is tracked"; exit 1; fi
           echo "No secrets or dataset files in history"

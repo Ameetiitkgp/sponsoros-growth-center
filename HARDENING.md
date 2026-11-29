@@ -88,7 +88,7 @@ Verified live: `provenance.classes` = DATASET, SIMULATED, FORECAST, USER_ENTERED
 
 ## 8. Secrets and confidential data
 
-- Full git history scan (all commits, keys, JWTs, DB URLs, private keys): 0 matches; the scan now runs in CI on every push and daily. No dataset files are tracked.
+- Full git history scan (all commits, keys, JWTs, DB URLs, private keys): 0 matches; the scan now runs in CI on every push and daily. No dataset files are tracked. On 29 Nov 2026 the scan went red on the exported migrations because one pattern was the bare word `service_role` (a Postgres role name in `grant ... to service_role`, not a credential). It now matches a service-role key assigned a value (`SERVICE_ROLE_KEY=<20+ chars>`); service-role JWTs are still caught by the `eyJ...` pattern. Re-checked: 0 matches over all history, and test strings for both key forms still match.
 - The only secret is `GEMINI_API_KEY` (Supabase function secret). The browser holds none.
 - By design the public API serves dataset-derived facts for the (fictional) event to anyone with a workspace id. Raw dataset tables in `src` are not exposed.
 - DB: RLS on all `gc` tables, privileges revoked from anon/authenticated. Advisors re-run after gc_23 (28 Nov 2026): 39 INFO "RLS enabled, no policy" (intended deny-all), 33 WARN `function_search_path_mutable` (down from 62; all are read-only SECURITY INVOKER helpers left unpinned on purpose, see section 4; every write path is pinned) and 1 WARN `pg_net` in `public` (needed by the test harness).
