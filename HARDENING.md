@@ -114,13 +114,22 @@ Rollbacks: `rollback/gc_24_down.sql` (back to gc_22 versions) and `rollback/gc_2
 | Server time, US callers, today's logs | p50 4,422 ms, p90 4,861 ms | p50 780 ms, p90 1,347 ms |
 | Full Playwright suite | 21 tests in 2.6 min | 22 tests in 1.1 min (new J1b asserts the app's calls run in ap-south-1) |
 
-**Sustained load (found a real defect; fix built and tested locally, NOT yet live).** `soak-test` workflow, 10 min at 4 req/s, mixed reads, writes and forecasts, inside the rate limits:
+**Sustained load (real defect found and fixed; deployed as function v18 with gc_27 and gc_28).** `soak-test` workflow from a GitHub runner, 10 min at 4 req/s, mixed dashboards, other reads, writes and forecasts, inside the rate limits. "Edited" mix = worst case for the cache (dashboards mostly on workspaces with edits); "realistic" = 70% of dashboards on fresh workspaces, which is what a reviewer opening the link gets.
 
-| Run | Sent | Success | Errors | Notes |
-|---|---|---|---|---|
-| v16 live (run 46217606091) | 474 | 92 (19.4%) | 234 x 5xx, 148 timeouts | dashboard queries sat 28-52 s in the database, 28 connections active at once, health reported "down" in 7 of 21 samples; golden numbers unchanged and all 6 soak workspaces reset cleanly |
+| Run | Mix | Sent | Success | Fast 503 (shed) | Slow 503 (5 s+) | Timeouts / other 5xx | Health not ok | Dashboard p50 |
+|---|---|---|---|---|---|---|---|---|
+| v16 (run 46217606091) | edited | 474 | 92 (19.4%) | n/a | n/a | 148 / 234 | 7 of 21 | n/a |
+| v17 (run 46219699354) | edited | 1,691 | 680 (40.2%) | 418 | 593 | 0 / 0 | 0 | 4.4 s |
+| v18 (run 46220768903) | edited | 2,330 | 1,082 (46.4%) | 1,068 | 180 | 0 / 0 | 0 | 1.3 s |
+| v18 (run 46221606344) | realistic | 2,384 | 2,302 (96.6%) | 68 | 14 | 0 / 0 | 0 | fresh 256 ms (1,055 of 1,055 ok), edited 961 ms |
 
-Cause: the small database runs out of CPU; every request queues behind every other one until the 25 s statement timeout, and the per-instance admission limit does not cap the database as a whole. Fix in `gc_27_capacity_cache_and_global_slots.sql` plus function v17: (1) untouched workspaces get dashboard data from a per-date cache keyed to the current function code (tests: cached output byte-identical to computed for fresh and edited workspaces, edited workspaces never served from cache, base-data change and code change both invalidate, 0.5 ms hit vs 300 ms compute); (2) a database-wide slot limit (3 read, 2 heavy) that sheds excess requests in about 2 s with 503 + Retry-After instead of letting all of them time out (test: third request against 2 held slots fails fast with 55P03). The soak pass rule now counts fast 503s as deliberate shedding and slow 503s, other 5xx, timeouts or health going down as failures. Locally (2 CPUs, much faster than the live database) both v16 and v17 pass at 4 and 8 req/s, so the saturation only reproduces live. **Status: the gc_27 migration's approval prompt went unanswered, so neither gc_27 nor v17 is live yet; the live run after deploying is still to do.**
+In every run the golden numbers were unchanged before and after and all 6 soak workspaces reset cleanly. In the realistic run every write succeeded (475 of 475).
+
+Cause: the free-tier database (2 shared vCPU) ran out of CPU; every request queued behind every other one until the 25 s statement timeout, and the per-instance admission limit did not cap the database as a whole. Fixes:
+- gc_27: untouched workspaces get dashboard data from a per-date cache keyed to the current function code; base-data or code changes invalidate it. Verified live: cached output byte-identical to computed (hit 3.4 ms, compute 627 ms).
+- gc_27 + gc_28 + v18: a database-wide slot limit (2 read, 1 heavy; 300 ms wait; 12 s timeout for throttled work; 3 s edge admission wait) that turns excess requests away quickly with 503 + Retry-After. The app retries a 503 automatically.
+
+Honest status: the strict soak rule (no slow 503 at all) still fails: 14 slow refusals in the realistic run and 180 in the worst case. At 4 req/s of mostly edited workspaces the database is simply too small; the service now degrades (fast refusals, admitted requests fast, health up) instead of collapsing. More capacity needs a larger database tier.
 
 ## 9. Reproducibility (clean-environment rebuild, measured)
 
@@ -156,7 +165,7 @@ Defects that the clean rebuild found (and that a review of the live database alo
 
 ## 10. Remaining limitations
 
-1. Sustained load: at 4 req/s the live database saturated (19.4% success, section 8c). The fix (gc_27 + v17) is built and tested locally but not deployed yet. The earlier "slow first load" item is fixed (region pinning, 4.5 s to 1.0 s from the US).
+1. Capacity: the free-tier database handles a realistic 4 req/s at 96.6% success (fresh dashboards 100%) but sheds about half of a worst-case load (section 8c). Beyond that needs a larger database tier. The earlier slow first load is fixed (region pinning, 4.5 s to 1.0 s from the US).
 2. The rate limiter fails open if its own table is unavailable (a deliberate choice: availability over strictness). The per-instance in-memory pre-check still stops floods in that case. The limit itself is now exact (section 8b).
 3. `maintenance` (purge) is an unauthenticated action; it is limited to 5 per minute globally and only removes workspaces with no write for 30+ days. A workspace whose last edit was 30+ days ago is purged even if it was opened since (reads leave no timestamp).
 4. A workspace id is a bearer secret (no login by design): anyone who has the link can edit that workspace.
@@ -169,4 +178,4 @@ Defects that the clean rebuild found (and that a review of the live database alo
 8. Load tested only to 120 concurrent writes from one source and a few concurrent reads; no sustained soak test.
 9. The AI depends on a free-tier Gemini key; the breaker and KPI fallback cover outages, not wrong-but-plausible answers beyond the verification layer.
 10. The configuration seed (`seed/gc_seed_live_config.sql`) is a snapshot: if someone tunes `gc.copilot_config` or `gc.settings_default` by hand in the live database again, re-export it or the rebuild drifts.
-11. Supabase free tier has no managed backups; logical backup (`pg_dump`/`pg_restore`) was tested on the rebuilt copy, not scheduled against the live project.
+11. Backups: nightly encrypted backup with an automatic restore test is built (`backup.yml`, role `gc_backup`, gc_29; local dry run passed, golden 8 of 8) but switched off until the owner adds two GitHub secrets (docs/RUNBOOK.md, Backups). Supabase free tier itself has no managed backups.
