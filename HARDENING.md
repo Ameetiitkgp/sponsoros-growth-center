@@ -93,6 +93,17 @@ Verified live: `provenance.classes` = DATASET, SIMULATED, FORECAST, USER_ENTERED
 - By design the public API serves dataset-derived facts for the (fictional) event to anyone with a workspace id. Raw dataset tables in `src` are not exposed.
 - DB: RLS on all `gc` tables, privileges revoked from anon/authenticated. Advisors re-run after gc_23 (28 Nov 2026): 39 INFO "RLS enabled, no policy" (intended deny-all), 33 WARN `function_search_path_mutable` (down from 62; all are read-only SECURITY INVOKER helpers left unpinned on purpose, see section 4; every write path is pinned) and 1 WARN `pg_net` in `public` (needed by the test harness).
 
+## 8b. Fixes made on 29 Nov 2026 (gc_24, gc_25, gc_26)
+
+| Defect | Before | Fix | After (measured) |
+|---|---|---|---|
+| Rate limiter let a burst through at a minute boundary | 90 writes passed against a 60 per minute limit (gc_22 fixed windows) | gc_24 sliding-window estimate, then gc_25 exact count: one counter per second, sum of the last 60 s, per-bucket advisory lock, rejected calls not counted | Live API, 75 rapid writes: gc_24 let 62 through (estimate still overshoots on a burst at second 58), gc_25 lets exactly 60 through, 15 x 429 with `retry_after` 59 s; a write 62 s later returned 200 |
+| Same, unit level (`tests/rate_limit_test.sql`, rolled back) | fresh bucket stored 200 hits for 60 accepted (rejections counted, slowing recovery) | as above | live and local: A 60 of 200 (60 stored), B 0 of 60 after 60 two seconds ago, C 20 of 60 after 40 thirty seconds ago, `retry_after` 30 s exact, D 60 of 60 once the old hits are 61 s old. 8 parallel sessions on one bucket accepted exactly 60. Cost 0.033 ms per call |
+| `sponsoros.workspace_state` (hosted reviewer storage) never cleaned | any number of tokens, 512 KB each, kept forever | gc_24: `gc.purge_stale` also removes `hosted:*` rows not saved for 30 days; the owner's desktop row is never touched; the daily keepalive already runs purge | live, rolled back: a 40-day-old test row removed, a 2-day-old test row and all 3 real rows kept |
+| Dev helpers `gc._t`, `gc._selftest` existed only in live | 2 functions not in any migration | gc_26 drops them (definitions kept in `tests/live_only_dev_helpers.sql`) | gone; live and a fresh rebuild now match on 67 of 67 functions with nothing extra on either side |
+
+Rollbacks: `rollback/gc_24_down.sql` (back to gc_22 versions) and `rollback/gc_25_down.sql` (back to gc_24, tested in a rolled-back transaction). After these changes: golden 8 of 8 live and on a fresh rebuild (`replay_local.sh` now also runs the rate limiter test), health ok, dashboard load 200, the read-only `ci-*` workspace still refuses writes, advisors unchanged (39 INFO, 33 WARN search_path on read-only helpers, 1 WARN pg_net). All test workspaces and harness rows removed; only the 3 real `r-*` reviewer workspaces remain.
+
 ## 9. Reproducibility (clean-environment rebuild, measured)
 
 `backend/sql/replay_local.sh` rebuilds the whole database from the repo on a plain PostgreSQL 16 server (no Supabase) and runs the golden check. It was run from an empty cluster, twice (once step by step, once as the script), and passed 8 of 8 golden rows. The dataset itself is confidential and is not in the repo: the script takes it from `SRC_DIR`.
@@ -121,22 +132,23 @@ Defects that the clean rebuild found (and that a review of the live database alo
 | Item | Status |
 |---|---|
 | Function deploy | Pinned one-line entrypoint at a commit SHA; the raw GitHub URLs for the pinned commit return 200. Rollback = redeploy an earlier SHA |
-| All SQL (`sponsoros_00`, `sponsoros_01`, `gc_01` to `gc_14` in `backend/sql/migrations/`; `gc_15` to `gc_23` in `backend/sql/`), rollbacks for gc_22 and gc_23, seed | In the repo and replayable with `replay_local.sh` |
+| All SQL (`sponsoros_00`, `sponsoros_01`, `gc_01` to `gc_14` in `backend/sql/migrations/`; `gc_15` to `gc_26` in `backend/sql/`), rollbacks for gc_22 to gc_25, seed | In the repo and replayable with `replay_local.sh` |
 | Dataset loader | Not in the repo (confidential). A fresh project needs it to reach the golden numbers |
 | Supabase managed backups | None on the free tier. The logical backup above (`pg_dump`/`pg_restore`) was tested locally on the rebuilt copy, not on the live project |
 
 ## 10. Remaining limitations
 
 1. First dashboard load is slow (median 3.3 s under mixed load, cold starts), a one-time cost per visit.
-2. Rate limits are fixed windows: a burst can get up to about 2x the stated limit across a window boundary (90 writes passed against a 60 per minute limit). The limiter fails open if its own table is unavailable.
-3. `maintenance` (purge) is an unauthenticated action; it is limited to 5 per minute globally and only removes workspaces with no write for 30+ days. A workspace used only for reading for 30 days is treated as stale.
+2. The rate limiter fails open if its own table is unavailable (a deliberate choice: availability over strictness). The per-instance in-memory pre-check still stops floods in that case. The limit itself is now exact (section 8b).
+3. `maintenance` (purge) is an unauthenticated action; it is limited to 5 per minute globally and only removes workspaces with no write for 30+ days. A workspace whose last edit was 30+ days ago is purged even if it was opened since (reads leave no timestamp).
 4. A workspace id is a bearer secret (no login by design): anyone who has the link can edit that workspace.
 5. `feedback` (AI call inside) is not transactional and only best-effort idempotent.
-6. **Other two edge functions: source reviewed, live probes NOT completed.** Review of the deployed source (28 Nov 2026):
+6. **Other two edge functions: source reviewed and live probes done.** Review of the deployed source (28 Nov 2026):
    - `sponsoros-storage` (v2): POST only, requires a 64 hex bearer credential that the database checks against a SHA-256 hash table (1 key exists), 512 KB body cap enforced before and after reading, service key only from the environment, generic errors, no CORS headers. No findings.
-   - `sponsoros-runtime` (v4): no secrets in the source (pattern scan over both files, 0 matches); service key only from the environment; workspace token must be 64 hex; 512 KB cap enforced while streaming; CORS is `*` (it serves public static assets and an opaque-token API, no cookies). Two findings, both unchanged because fixing them would change the hosted reviewer: (a) `GET /seed` serves a reduced copy of the dataset (10 sheets, selected columns only, 403 kB source document) to anyone without authentication, by design for the hosted reviewer; if the dataset must stay confidential this endpoint is the place to put a gate; (b) unlimited distinct tokens can each store up to 512 KB in `sponsoros.workspace_state` and no purge covers that table (`gc.purge_stale` does not touch `sponsoros`); today it holds 3 rows and 3.4 kB, so this is a capacity risk, not an active problem.
+   - `sponsoros-runtime` (v4): no secrets in the source (pattern scan over both files, 0 matches); service key only from the environment; workspace token must be 64 hex; 512 KB cap enforced while streaming; CORS is `*` (it serves public static assets and an opaque-token API, no cookies). Two findings, both unchanged because fixing them would change the hosted reviewer: (a) `GET /seed` serves a reduced copy of the dataset (10 sheets, selected columns only, 403 kB source document) to anyone without authentication, by design for the hosted reviewer; if the dataset must stay confidential this endpoint is the place to put a gate; (b) unlimited distinct tokens could each store up to 512 KB in `sponsoros.workspace_state` with no cleanup: FIXED by gc_24 (30-day idle purge, section 8b). Remaining: within 30 days a flood of new tokens is limited only by Supabase's platform limits, as the function has no rate limit of its own.
    - Live probes (29 Nov 2026, sent from inside the database with pg_net because the shell cannot reach the project). Measured: unauthenticated `GET /seed` returned 200 with 174,682 bytes (confirms finding a); `GET /theme.css` 200; `sponsoros-storage` POST with no credential 401; with a wrong 64-hex credential 401; `sponsoros-runtime` POST `/workspace` with no token 401; with a malformed token 401. Auth on the two write paths behaves as the source says.
-7. `gc._t(text)` and `gc._selftest()` still exist in the live database (leftover development helpers; service-role only; `_selftest` writes to the workspace `test-ws-0001`). Definitions are saved in `backend/sql/tests/live_only_dev_helpers.sql`. The `drop function` was attempted on 29 Nov 2026 but the connector approval prompt went unanswered and timed out, so they were NOT dropped. Nothing in the code or CI references them.
-8. The Deno unit tests need `backend/supabase/deno.json` because the root `package.json` (for Playwright) otherwise changes Deno's module mode.
-9. Load tested only to 120 concurrent writes from one source and a few concurrent reads; no sustained soak test.
-10. The AI depends on a free-tier Gemini key; the breaker and KPI fallback cover outages, not wrong-but-plausible answers beyond the verification layer.
+7. The Deno unit tests need `backend/supabase/deno.json` because the root `package.json` (for Playwright) otherwise changes Deno's module mode.
+8. Load tested only to 120 concurrent writes from one source and a few concurrent reads; no sustained soak test.
+9. The AI depends on a free-tier Gemini key; the breaker and KPI fallback cover outages, not wrong-but-plausible answers beyond the verification layer.
+10. The configuration seed (`seed/gc_seed_live_config.sql`) is a snapshot: if someone tunes `gc.copilot_config` or `gc.settings_default` by hand in the live database again, re-export it or the rebuild drifts.
+11. Supabase free tier has no managed backups; logical backup (`pg_dump`/`pg_restore`) was tested on the rebuilt copy, not scheduled against the live project.

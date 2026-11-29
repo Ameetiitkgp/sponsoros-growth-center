@@ -39,3 +39,9 @@ Only the Gemini key is secret and it lives in Supabase function secrets (`GEMINI
 ## Rebuilding from scratch
 
 Run `SRC_DIR=<folder with the dataset loaders> backend/sql/replay_local.sh [db_name]` against any PostgreSQL 15 or 16 server. It creates the roles, applies every migration in order, loads the dataset, loads the configuration seed (`backend/sql/seed/gc_seed_live_config.sql`) and runs the golden check; it exits with an error if any golden row is false. Evidence and what it found: HARDENING.md section 9.
+
+## Rate limits and cleanup (gc_25, gc_24)
+
+- Limits are exact per rolling 60 seconds (one counter per second in `gc.rate_hits`). A 429 carries `Retry-After` with the exact wait. To see a bucket: `select * from gc.rate_hits where bucket like '%<ws>%' order by win`.
+- Rollback the limiter: `backend/sql/rollback/gc_25_down.sql` (to the gc_24 estimate) or `gc_24_down.sql` (to the gc_22 fixed window).
+- Daily purge (`maintenance` action from the keepalive workflow) removes Growth Center workspaces and hosted reviewer states (`sponsoros.workspace_state`, `hosted:*`) idle for 30 days. Check first with `select gc.purge_stale(30, true)`.

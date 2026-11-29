@@ -35,7 +35,8 @@ echo "[3/7] migrations"
 for f in "$HERE"/migrations/sponsoros_00_private_storage.sql "$HERE"/migrations/sponsoros_01_hosted_reviewer.sql \
          "$HERE"/migrations/gc_0[1-9]_*.sql "$HERE"/migrations/gc_12_*.sql "$HERE"/migrations/gc_13_*.sql "$HERE"/migrations/gc_14_*.sql \
          "$HERE"/gc_15_learning.sql "$HERE"/gc_16_to_20_stress_fixes.sql "$HERE"/gc_21_audit_pipeline_cash_per_hour.sql \
-         "$HERE"/gc_22_hardening.sql "$HERE"/gc_23_perf_search_path.sql; do
+         "$HERE"/gc_22_hardening.sql "$HERE"/gc_23_perf_search_path.sql \
+         "$HERE"/gc_24_sliding_rate_limit_and_storage_retention.sql "$HERE"/gc_25_exact_rate_limit.sql "$HERE"/gc_26_drop_dev_helpers.sql; do
   case "$(basename "$f")" in gc_01b_*|gc_10_*|gc_11_*) continue;; esac
   echo "  $(basename "$f")"; $P -f "$f" >/dev/null
 done
@@ -49,7 +50,9 @@ $P -f "$HERE/migrations/gc_01b_load_from_src.sql"
 echo "[6/7] live configuration seed"
 $P -f "$HERE/seed/gc_seed_live_config.sql"
 
-echo "[7/7] golden check (every row must be t)"
+echo "[7/7] golden check and rate limiter test (every row must be t)"
+$P -At -f "$HERE/tests/rate_limit_test.sql" | tee /tmp/rl_replay.txt
+if grep -q '|f$' /tmp/rl_replay.txt; then echo "RATE LIMIT TEST FAILED"; exit 1; fi
 $P -At -f "$HERE/tests/golden_check.sql" | tee /tmp/golden_replay.txt
 if grep -q '|f$' /tmp/golden_replay.txt; then echo "GOLDEN CHECK FAILED"; exit 1; fi
 echo "OK: $DB rebuilt from the repo and the golden numbers hold."
