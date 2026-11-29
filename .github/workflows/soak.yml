@@ -5,6 +5,7 @@ on:
     inputs:
       minutes: { description: "Duration in minutes", default: "10" }
       rps: { description: "Requests per second", default: "4" }
+      mix: { description: "edited (worst case) or realistic", default: "edited" }
 permissions:
   contents: read
 jobs:
@@ -19,6 +20,7 @@ jobs:
         env:
           MINUTES: ${{ github.event.inputs.minutes }}
           RPS: ${{ github.event.inputs.rps }}
+          MIX: ${{ github.event.inputs.mix }}
           RUN_ID: ${{ github.run_id }}
         run: node tests/soak/soak.mjs
       - uses: actions/upload-artifact@v4

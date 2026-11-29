@@ -33,7 +33,7 @@ async function load(ws: string, asOf: string) {
       tx`select key, gc.setting(${ws}, key) as value from gc.settings_default`,
     ]);
     return { opps: num(opps) as Row[], outcomes: num(outcomes) as Row[], cash: num(cash) as Row[], settings: Object.fromEntries((settings as Row[]).map((r) => [r.key, r.value])) };
-  });
+  }, "heavy");
 }
 
 function winRates(opps: Row[], pooled: boolean) {

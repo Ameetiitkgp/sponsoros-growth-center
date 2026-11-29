@@ -104,6 +104,24 @@ Verified live: `provenance.classes` = DATASET, SIMULATED, FORECAST, USER_ENTERED
 
 Rollbacks: `rollback/gc_24_down.sql` (back to gc_22 versions) and `rollback/gc_25_down.sql` (back to gc_24, tested in a rolled-back transaction). After these changes: golden 8 of 8 live and on a fresh rebuild (`replay_local.sh` now also runs the rate limiter test), health ok, dashboard load 200, the read-only `ci-*` workspace still refuses writes, advisors unchanged (39 INFO, 33 WARN search_path on read-only helpers, 1 WARN pg_net). All test workspaces and harness rows removed; only the 3 real `r-*` reviewer workspaces remain.
 
+## 8c. First-load latency and sustained load (29 Nov 2026)
+
+**First dashboard load (fixed and deployed, commit 51a06ff).** The database is in ap-south-1 (Mumbai); edge functions run in the region nearest the caller, so a visitor far away had every database round trip cross the world. Server logs: the query itself is 0.5-0.7 s and CPU per request about 0.13 s, but US-served requests took 4.4 s. Fix: the app calls `...?forceFunctionRegion=ap-south-1` (no CORS change; no failover lost, the database only exists in that region).
+
+| Measure (bootstrap, from a US GitHub runner) | Before | After |
+|---|---|---|
+| End-to-end median of 6 (`latency-probe` workflow) | 4.50 s (served in us-east-1) | 0.97 s (served in ap-south-1) |
+| Server time, US callers, today's logs | p50 4,422 ms, p90 4,861 ms | p50 780 ms, p90 1,347 ms |
+| Full Playwright suite | 21 tests in 2.6 min | 22 tests in 1.1 min (new J1b asserts the app's calls run in ap-south-1) |
+
+**Sustained load (found a real defect; fix built and tested locally, NOT yet live).** `soak-test` workflow, 10 min at 4 req/s, mixed reads, writes and forecasts, inside the rate limits:
+
+| Run | Sent | Success | Errors | Notes |
+|---|---|---|---|---|
+| v16 live (run 46217606091) | 474 | 92 (19.4%) | 234 x 5xx, 148 timeouts | dashboard queries sat 28-52 s in the database, 28 connections active at once, health reported "down" in 7 of 21 samples; golden numbers unchanged and all 6 soak workspaces reset cleanly |
+
+Cause: the small database runs out of CPU; every request queues behind every other one until the 25 s statement timeout, and the per-instance admission limit does not cap the database as a whole. Fix in `gc_27_capacity_cache_and_global_slots.sql` plus function v17: (1) untouched workspaces get dashboard data from a per-date cache keyed to the current function code (tests: cached output byte-identical to computed for fresh and edited workspaces, edited workspaces never served from cache, base-data change and code change both invalidate, 0.5 ms hit vs 300 ms compute); (2) a database-wide slot limit (3 read, 2 heavy) that sheds excess requests in about 2 s with 503 + Retry-After instead of letting all of them time out (test: third request against 2 held slots fails fast with 55P03). The soak pass rule now counts fast 503s as deliberate shedding and slow 503s, other 5xx, timeouts or health going down as failures. Locally (2 CPUs, much faster than the live database) both v16 and v17 pass at 4 and 8 req/s, so the saturation only reproduces live. **Status: the gc_27 migration's approval prompt went unanswered, so neither gc_27 nor v17 is live yet; the live run after deploying is still to do.**
+
 ## 9. Reproducibility (clean-environment rebuild, measured)
 
 `backend/sql/replay_local.sh` rebuilds the whole database from the repo on a plain PostgreSQL 16 server (no Supabase) and runs the golden check. It was run from an empty cluster, twice (once step by step, once as the script), and passed 8 of 8 golden rows. The dataset itself is confidential and is not in the repo: the script takes it from `SRC_DIR`.
@@ -138,7 +156,7 @@ Defects that the clean rebuild found (and that a review of the live database alo
 
 ## 10. Remaining limitations
 
-1. First dashboard load is slow (median 3.3 s under mixed load, cold starts), a one-time cost per visit.
+1. Sustained load: at 4 req/s the live database saturated (19.4% success, section 8c). The fix (gc_27 + v17) is built and tested locally but not deployed yet. The earlier "slow first load" item is fixed (region pinning, 4.5 s to 1.0 s from the US).
 2. The rate limiter fails open if its own table is unavailable (a deliberate choice: availability over strictness). The per-instance in-memory pre-check still stops floods in that case. The limit itself is now exact (section 8b).
 3. `maintenance` (purge) is an unauthenticated action; it is limited to 5 per minute globally and only removes workspaces with no write for 30+ days. A workspace whose last edit was 30+ days ago is purged even if it was opened since (reads leave no timestamp).
 4. A workspace id is a bearer secret (no login by design): anyone who has the link can edit that workspace.

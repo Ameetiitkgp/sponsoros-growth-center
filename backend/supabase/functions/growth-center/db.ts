@@ -29,9 +29,28 @@ export function checkDate(d: unknown, field = "as_of"): string {
 
 export class UserError extends Error {}
 
-/** Run read-only SQL: any accidental write inside fails. */
-export async function readOnly<T>(fn: (tx: postgres.TransactionSql) => Promise<T>): Promise<T> {
-  return await sql.begin("read only", async (tx) => { await tx`set local statement_timeout = '25s'`; return await fn(tx); }) as T;
+/** Database-wide limits on concurrent expensive work, shared by every edge instance (gc.take_slot, gc_27). A request waits
+ *  up to ~2 s for a free slot, otherwise gets SQLSTATE 55P03, which the API returns as 503 + Retry-After. Without this, a
+ *  sustained 4 req/s soak test saturated the database and 80% of requests failed (HARDENING.md section 8c). */
+export const SLOTS = { read: 3, heavy: 2 } as const;
+
+/** Run read-only SQL: any accidental write inside fails. Pass a slot class for expensive queries. */
+export async function readOnly<T>(fn: (tx: postgres.TransactionSql) => Promise<T>, slot?: keyof typeof SLOTS): Promise<T> {
+  return await sql.begin("read only", async (tx) => {
+    await tx`set local statement_timeout = '25s'`;
+    if (slot) await tx`select gc.take_slot(${slot}, ${SLOTS[slot]})`;
+    return await fn(tx);
+  }) as T;
+}
+
+/** Dashboard data. Untouched workspaces are served from gc.bootstrap_cache (one row per date, keyed to the current code);
+ *  this needs a read-write transaction only to fill that cache, and gc.bootstrap_cached writes nothing else. */
+export async function bootstrapCached(ws: string, asOf: string): Promise<unknown> {
+  return await sql.begin(async (tx) => {
+    await tx`set local statement_timeout = '25s'`;
+    const [r] = await tx`select gc.bootstrap_cached(${ws}, ${asOf}::date, ${SLOTS.read}) b`;
+    return r.b;
+  });
 }
 
 /** Normalise numeric strings that postgres returns for numeric/bigint into JS numbers. */

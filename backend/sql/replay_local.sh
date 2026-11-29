@@ -36,7 +36,7 @@ for f in "$HERE"/migrations/sponsoros_00_private_storage.sql "$HERE"/migrations/
          "$HERE"/migrations/gc_0[1-9]_*.sql "$HERE"/migrations/gc_12_*.sql "$HERE"/migrations/gc_13_*.sql "$HERE"/migrations/gc_14_*.sql \
          "$HERE"/gc_15_learning.sql "$HERE"/gc_16_to_20_stress_fixes.sql "$HERE"/gc_21_audit_pipeline_cash_per_hour.sql \
          "$HERE"/gc_22_hardening.sql "$HERE"/gc_23_perf_search_path.sql \
-         "$HERE"/gc_24_sliding_rate_limit_and_storage_retention.sql "$HERE"/gc_25_exact_rate_limit.sql "$HERE"/gc_26_drop_dev_helpers.sql; do
+         "$HERE"/gc_24_sliding_rate_limit_and_storage_retention.sql "$HERE"/gc_25_exact_rate_limit.sql "$HERE"/gc_26_drop_dev_helpers.sql "$HERE"/gc_27_capacity_cache_and_global_slots.sql; do
   case "$(basename "$f")" in gc_01b_*|gc_10_*|gc_11_*) continue;; esac
   echo "  $(basename "$f")"; $P -f "$f" >/dev/null
 done

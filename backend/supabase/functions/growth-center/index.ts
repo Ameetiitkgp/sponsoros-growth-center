@@ -1,11 +1,11 @@
 // SponsorOS Growth Center API (Supabase Edge Function).
 // One endpoint, JSON body {action, ws, ...}. The browser never sees database credentials or the LLM key.
-import { checkDate, checkWs, num, readOnly, sql, UserError } from "./db.ts";
+import { bootstrapCached, checkDate, checkWs, num, readOnly, sql, UserError } from "./db.ts";
 import { chat, distillLesson, Emit, judge } from "./agents.ts";
 import { forecastBacktest, forecastCash, Levers, planLevers } from "./forecast.ts";
 import { admit, Busy, deterministicAnswer, enforce, Limit, loadStats, RateLimited, record, sha10 } from "./ops.ts";
 
-const VERSION = "v16";
+const VERSION = "v17";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -256,8 +256,8 @@ Deno.serve(async (req) => {
 
     if (action === "bootstrap") {
       const d = checkDate(body.as_of);
-      const [r] = await readOnly((tx) => tx`select gc.bootstrap(${ws}, ${d}::date) b`);
-      return finish(json(annotate(num(r.b) as Row)));
+      const b = await bootstrapCached(ws, d);
+      return finish(json(annotate(num(b) as Row)));
     }
     if (action === "mutate") {
       if (ws.startsWith("ci-")) throw new UserError("This workspace is reserved for the automated daily check and is read-only.");
@@ -277,9 +277,9 @@ Deno.serve(async (req) => {
       if (a.revive_stale === true) lv.revive_stale = true;
       return finish(json(await planLevers(ws, checkDate(body.as_of), lv, Number(body.sims) || 2000)));
     }
-    if (action === "learning") { const [r] = await readOnly((tx) => tx`select gc.learning(${ws}) l`); return finish(json(num(r.l))); }
+    if (action === "learning") { const [r] = await readOnly((tx) => tx`select gc.learning(${ws}) l`, "read"); return finish(json(num(r.l))); }
     if (action === "plan_actuals") {
-      const [r] = await readOnly((tx) => tx`select gc.plan_actuals(${ws}) a`);
+      const [r] = await readOnly((tx) => tx`select gc.plan_actuals(${ws}) a`, "read");
       const a = num(r.a) as Row;
       return finish(json({ ...a, provenance: a.demo ? "SIMULATED_DEMO" : "USER_ENTERED" }));
     }
