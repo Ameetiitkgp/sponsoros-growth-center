@@ -5,7 +5,7 @@ import { chat, distillLesson, Emit, judge } from "./agents.ts";
 import { forecastBacktest, forecastCash, Levers, planLevers } from "./forecast.ts";
 import { admit, Busy, deterministicAnswer, enforce, Limit, loadStats, RateLimited, record, sha10 } from "./ops.ts";
 
-const VERSION = "v17";
+const VERSION = "v18";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",

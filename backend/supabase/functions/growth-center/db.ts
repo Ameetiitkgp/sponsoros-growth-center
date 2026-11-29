@@ -32,13 +32,17 @@ export class UserError extends Error {}
 /** Database-wide limits on concurrent expensive work, shared by every edge instance (gc.take_slot, gc_27). A request waits
  *  up to ~2 s for a free slot, otherwise gets SQLSTATE 55P03, which the API returns as 503 + Retry-After. Without this, a
  *  sustained 4 req/s soak test saturated the database and 80% of requests failed (HARDENING.md section 8c). */
-export const SLOTS = { read: 3, heavy: 2 } as const;
+// v18: read 2 + heavy 1 (was 3 + 2): on the 2-vCPU database five concurrent heavy queries made admitted ones slow enough to
+// hit the timeout; fewer slots keep admitted work fast and turn the rest away quickly.
+export const SLOTS = { read: 2, heavy: 1 } as const;
+/** Throttled queries normally finish in under 1 s; anything past this is shed rather than left to block a slot. */
+const SLOT_TIMEOUT = "12s";
 
 /** Run read-only SQL: any accidental write inside fails. Pass a slot class for expensive queries. */
 export async function readOnly<T>(fn: (tx: postgres.TransactionSql) => Promise<T>, slot?: keyof typeof SLOTS): Promise<T> {
   return await sql.begin("read only", async (tx) => {
-    await tx`set local statement_timeout = '25s'`;
-    if (slot) await tx`select gc.take_slot(${slot}, ${SLOTS[slot]})`;
+    if (slot) { await tx`select set_config('statement_timeout', ${SLOT_TIMEOUT}, true)`; await tx`select gc.take_slot(${slot}, ${SLOTS[slot]})`; }
+    else await tx`set local statement_timeout = '25s'`;
     return await fn(tx);
   }) as T;
 }
@@ -47,7 +51,7 @@ export async function readOnly<T>(fn: (tx: postgres.TransactionSql) => Promise<T
  *  this needs a read-write transaction only to fill that cache, and gc.bootstrap_cached writes nothing else. */
 export async function bootstrapCached(ws: string, asOf: string): Promise<unknown> {
   return await sql.begin(async (tx) => {
-    await tx`set local statement_timeout = '25s'`;
+    await tx`select set_config('statement_timeout', ${SLOT_TIMEOUT}, true)`;
     const [r] = await tx`select gc.bootstrap_cached(${ws}, ${asOf}::date, ${SLOTS.read}) b`;
     return r.b;
   });

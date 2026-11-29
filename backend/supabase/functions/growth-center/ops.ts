@@ -14,7 +14,7 @@ export class RateLimited extends Error {
 // ---------------------------------------------------------------- admission control
 // Each warm instance serves a few requests at once and queues a few more; beyond that it answers 503 + Retry-After at once
 // instead of opening more database connections (the database has a small fixed slot count shared by every instance).
-const MAX_INFLIGHT = 6, MAX_QUEUE = 12, MAX_WAIT_MS = 8000;
+const MAX_INFLIGHT = 6, MAX_QUEUE = 12, MAX_WAIT_MS = 3000; // v18: 3 s (was 8 s) so a refusal under overload is quick
 let inflight = 0;
 const waiters: Array<() => void> = [];
 
