@@ -29,6 +29,9 @@ end $$;
 create schema extensions;
 create extension pgcrypto with schema extensions;
 create schema gc_test;
+create schema supabase_migrations;           -- Supabase keeps migration history here; gc_29 grants read on it
+grant usage on schema extensions to service_role;   -- Supabase default, needed by the sponsoros storage functions
+grant execute on all functions in schema extensions to service_role;
 SQL
 
 echo "[3/7] migrations"
@@ -36,7 +39,8 @@ for f in "$HERE"/migrations/sponsoros_00_private_storage.sql "$HERE"/migrations/
          "$HERE"/migrations/gc_0[1-9]_*.sql "$HERE"/migrations/gc_12_*.sql "$HERE"/migrations/gc_13_*.sql "$HERE"/migrations/gc_14_*.sql \
          "$HERE"/gc_15_learning.sql "$HERE"/gc_16_to_20_stress_fixes.sql "$HERE"/gc_21_audit_pipeline_cash_per_hour.sql \
          "$HERE"/gc_22_hardening.sql "$HERE"/gc_23_perf_search_path.sql \
-         "$HERE"/gc_24_sliding_rate_limit_and_storage_retention.sql "$HERE"/gc_25_exact_rate_limit.sql "$HERE"/gc_26_drop_dev_helpers.sql "$HERE"/gc_27_capacity_cache_and_global_slots.sql "$HERE"/gc_28_fast_shed.sql; do
+         "$HERE"/gc_24_sliding_rate_limit_and_storage_retention.sql "$HERE"/gc_25_exact_rate_limit.sql "$HERE"/gc_26_drop_dev_helpers.sql "$HERE"/gc_27_capacity_cache_and_global_slots.sql "$HERE"/gc_28_fast_shed.sql \
+         "$HERE"/gc_29_backup_role.sql "$HERE"/gc_30_readiness_seed_storage_activity.sql; do
   case "$(basename "$f")" in gc_01b_*|gc_10_*|gc_11_*) continue;; esac
   echo "  $(basename "$f")"; $P -f "$f" >/dev/null
 done

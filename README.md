@@ -127,6 +127,8 @@ flowchart LR
 | API | One Edge Function (`bootstrap`, `mutate`, `forecast`, `chat`, health GET) | Single entry point, no keys in the browser |
 | Frontend | Static HTML + ES modules + hand-written SVG charts, no build step | Loads fast, nothing to break, free hosting |
 | AI | Gemini function calling (lite model first, automatic failover) | Free tier, fast; the model never computes numbers itself |
+| Region | API calls pinned to the database region (ap-south-1) | A far-away visitor would otherwise cross the world on every database round trip |
+| Backups | Nightly encrypted `pg_dump` in GitHub Actions, restored and golden-checked every time | The free tier has no managed backups |
 | Always on | GitHub Pages + Supabase + daily GitHub Action | Free Supabase projects pause after a week idle; the Action pings daily and fails loudly if the 15 Mar golden numbers ever drift |
 
 Backend source: [`backend/supabase/functions/growth-center/`](backend/supabase/functions/growth-center/). The Gemini key lives only in Supabase secrets.
@@ -333,21 +335,25 @@ Every tab checked at several dates with no console errors; deal edit and undo th
 
 ## 10. Run it yourself
 
-1. Create a Supabase project and run the SQL migrations `gc_01` to `gc_12` (schemas `src`, `gc`, `gc_test`; listed in Section 11). Load the workbook into `src`.
-2. Deploy the Edge Function: `supabase functions deploy growth-center --no-verify-jwt` from `backend/supabase`.
+1. Create a Supabase project and run every SQL migration in order (`backend/sql/migrations/` then `gc_15` to `gc_30` in `backend/sql/`; the exact order is in `backend/sql/replay_local.sh`, which also rebuilds the database on a plain Postgres and runs the golden check). Load the workbook into `src`, then run `migrations/gc_01b_load_from_src.sql` and `seed/gc_seed_live_config.sql`.
+2. Deploy the Edge Function: `supabase functions deploy growth-center --no-verify-jwt` from `backend/supabase` (the live project uses a one-line entrypoint pinned to a commit; see docs/RUNBOOK.md).
 3. Add the secret: Supabase dashboard, Edge Functions, Secrets, `GEMINI_API_KEY` (free key from Google AI Studio).
-4. Point `API_URL` in `js/api.js` to your function URL.
+4. Point `API_URL` in `js/api.js` to your function URL, keeping `?forceFunctionRegion=<your database region>`.
 5. Serve the repo root as static files (GitHub Pages: Settings, Pages, deploy from `main`, root).
 
 ## 11. SQL migrations (in the Supabase project)
 
 `gc_01_source_and_base` (raw and deduplicated tables), `gc_02_workspace_overlays` (per-workspace edits, tasks, proposals, audit, settings, rules), `gc_03_snapshot_functions` (as-of logic), `gc_04_cash_facts_query` (simulated ledger, metric facts), `gc_05_metric_query` (metric engine and composites), `gc_06_kpis_rules_series` (KPIs, rules, weekly series, changes between dates), `gc_07_commands_undo` (validated commands with audit and generic undo), `gc_08_bootstrap_helpers`, `gc_09_perf_rules_weekly`, `gc_10_enable_pg_net`, `gc_11_test_harness` (`gc_test.call` for endpoint tests from SQL), `gc_12_copilot_config`, `gc_13_channel_win_rates_sign_by_cache` (channel win rates in the pipeline, cash deadline per deal, copilot cache and usage cap), `gc_14_validation_hardening`, `gc_15_learning` (feedback, lessons, regression tests, 2027 weekly actuals; SQL in `backend/sql/`), `gc_16_demo_fix_router_brands`, `gc_17` to `gc_20` (input caps, analyst-quality rules 26 to 35, richer change log; SQL in `backend/sql/gc_16_to_20_stress_fixes.sql`), `gc_21_audit_pipeline_cash_per_hour` (pipeline ranked by expected collectible pre-fest cash per remaining hour, conservative signing deadline, 2027 plan v2 settings and targets, rule 26 rewritten).
 
+Production hardening (28-29 Nov 2026, details in HARDENING.md): `gc_22_hardening` (rate limits, idempotency keys, request log, AI circuit breaker, quotas, cleanup, deny-by-default privileges), `gc_23_perf_search_path`, `gc_24` and `gc_25` (exact per-second rate limiter, hosted-storage cleanup), `gc_26` (removed live-only dev helpers), `gc_27` and `gc_28` (per-date dashboard cache for untouched workspaces, database-wide load-shedding slots), `gc_29_backup_role` (read-only role for the nightly encrypted backup), `gc_30` (unauthenticated dataset export closed, rate limits and a cap on hosted workspace storage, active read-only workspaces protected from cleanup). Earlier migrations `gc_01` to `gc_14` and the two `sponsoros_*` migrations are in `backend/sql/migrations/`; rollbacks in `backend/sql/rollback/`.
+
 ## 12. Known limitations
 
 - **Cash is simulated.** The workbook has no payment data; every cash figure is a labelled model. In a real deployment the ledger would come from invoices and bank or Razorpay webhooks.
 - **Small samples.** 58 opportunities and 6 campaigns; rule statuses carry sample-size warnings.
 - **Team hours are assumed** from minutes per action, so value per hour is directional.
+- **Free-tier database capacity.** In a 10-minute load test at 4 requests a second, realistic traffic (mostly fresh workspaces) got 96.6% success and fresh dashboards 100%; a worst case where every dashboard needs recomputation got 46%, with the rest turned away in seconds with "busy, retry" (the app retries automatically) rather than timing out. More capacity needs a paid database tier; nothing was bought for this submission.
+- **Backups** are a nightly encrypted logical dump with an automatic restore test (kept 30 days); the free tier has no point-in-time recovery.
 - **Gemini free tier** is rate-limited per model. Four models with failover and a cache absorb bursts (8/8 in testing), but a very heavy burst can still queue for 20-30 s. Enabling billing on the key removes this.
 - **Security advisor warnings** about function search_path are left as is on purpose: the `gc` schema is not exposed through the public API (only the server-side function reaches it), and pinning search_path on the SQL set-returning functions would stop Postgres from inlining them and slow every dashboard load.
 - **No login.** Workspaces are isolated by an unguessable id, fine for a demo, not for production.
@@ -359,7 +365,7 @@ Every tab checked at several dates with no console errors; deal edit and undo th
 
 ## 12b. Production hardening (28-29 Nov 2026)
 
-Rate limits, load shedding, idempotent transactional writes, AI circuit breaker with a KPI-only fallback, request logs and a health endpoint, strict validation, quotas, a Playwright suite run in GitHub Actions, and a secret scan. Measured results, before/after numbers, the commit list and the open limitations are in [HARDENING.md](HARDENING.md); operations, deploy, rollback and incident steps are in [docs/RUNBOOK.md](docs/RUNBOOK.md).
+Rate limits (exact, per second over a rolling minute), load shedding across all function instances, idempotent transactional writes, an AI circuit breaker with a KPI-only fallback, request logs and a health endpoint, strict validation, quotas, a per-date dashboard cache, API calls pinned to the database region, nightly encrypted backups with a restore test, a one-command clean rebuild that matches the live database function for function, a Playwright suite and a secret scan in GitHub Actions. Headline measurements: dashboard load from the US 4.5 s to 1.0 s; realistic load test 96.6% success (19.4% before the fixes); every backup restored with the golden numbers intact. Measured results, before/after numbers, the commit list and the open limitations are in [HARDENING.md](HARDENING.md); operations, deploy, rollback, backup and incident steps are in [docs/RUNBOOK.md](docs/RUNBOOK.md).
 
 ## 13. Tools used
 
