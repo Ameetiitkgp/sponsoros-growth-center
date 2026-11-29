@@ -52,16 +52,15 @@ Run `SRC_DIR=<folder with the dataset loaders> backend/sql/replay_local.sh [db_n
 with the read-only role `gc_backup`, encrypts the file with AES-256 (the dump contains the confidential dataset), keeps it
 30 days as a workflow artifact, and proves it by restoring it into a fresh Postgres 17 and running the golden check.
 
-One-time setup (about 5 minutes):
-1. Supabase dashboard > SQL Editor > New query. Run, with a long random password of your own (letters and digits only):
-   `alter role gc_backup with login password 'PUT-A-LONG-RANDOM-PASSWORD-HERE';`
-2. Supabase dashboard > Connect (top bar) > Session pooler. Copy the URI. It looks like
-   `postgresql://postgres.vcuiutyfuuwgubfyvtjo:[YOUR-PASSWORD]@aws-...pooler.supabase.com:5432/postgres`.
-   Change `postgres.vcuiutyfuuwgubfyvtjo` to `gc_backup.vcuiutyfuuwgubfyvtjo` and `[YOUR-PASSWORD]` to the password from step 1.
-3. GitHub > the repository > Settings > Secrets and variables > Actions > New repository secret:
-   `BACKUP_DB_URL` = the URI from step 2; then another one, `BACKUP_PASSPHRASE` = a second long random phrase (20+ characters).
-   Keep a copy of the passphrase somewhere safe (a password manager): without it no backup can be decrypted.
+One-time setup (about 3 minutes):
+1. Make a password of 16+ letters and digits (no symbols), for example with https://bitwarden.com/password-generator/.
+2. Supabase SQL editor (https://supabase.com/dashboard/project/vcuiutyfuuwgubfyvtjo/sql/new), run:
+   `alter role gc_backup with login password 'PUT-THE-PASSWORD-HERE';`
+3. GitHub new secret page (https://github.com/Ameetiitkgp/sponsoros-growth-center/settings/secrets/actions/new):
+   `BACKUP_DB_PASSWORD` = the same password; then a second secret `BACKUP_PASSPHRASE` = another long random phrase (20+
+   characters). Keep a copy of the passphrase in a password manager: without it no backup can be decrypted.
 4. GitHub > Actions > nightly-backup > Run workflow. It should end green with "Restore test passed: 8 of 8".
+The workflow builds the connection string itself (pooler aws-1-ap-south-1, user gc_backup.vcuiutyfuuwgubfyvtjo).
 
 Restore: download the `encrypted-backup` artifact, then
 `gpg -d sponsoros-<date>.dump.gpg > restore.dump` (asks for the passphrase) and

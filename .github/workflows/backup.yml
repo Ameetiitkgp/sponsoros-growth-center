@@ -2,7 +2,9 @@ name: nightly-backup
 # Encrypted logical backup of the app's schemas (gc, src, sponsoros, supabase_migrations), kept 30 days as a workflow
 # artifact, plus a restore test into a fresh Postgres 17 that runs the golden-number check, so every backup is proven usable.
 # The dump contains the confidential dataset, so it is only ever stored encrypted (AES-256, passphrase in a secret).
-# Setup (one time, see docs/RUNBOOK.md "Backups"): repository secrets BACKUP_DB_URL and BACKUP_PASSPHRASE.
+# Setup (one time, see docs/RUNBOOK.md "Backups"): repository secrets BACKUP_DB_PASSWORD (the gc_backup password) and
+# BACKUP_PASSPHRASE. BACKUP_DB_URL (a full connection string) is accepted instead of BACKUP_DB_PASSWORD.
+# The pooler host was confirmed with a wrong-password probe: aws-1-ap-south-1 knows the gc_backup tenant, aws-0 does not.
 on:
   schedule:
     - cron: "17 21 * * *"   # 02:47 IST
@@ -20,15 +22,28 @@ jobs:
         ports: ["5432:5432"]
         options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
     env:
-      BACKUP_DB_URL: ${{ secrets.BACKUP_DB_URL }}
+      BACKUP_DB_URL_SECRET: ${{ secrets.BACKUP_DB_URL }}
+      BACKUP_DB_PASSWORD: ${{ secrets.BACKUP_DB_PASSWORD }}
       BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
     steps:
       - uses: actions/checkout@v4
       - name: Check setup
         id: setup
         run: |
+          BACKUP_DB_URL=""
+          if [ -n "$BACKUP_DB_URL_SECRET" ]; then
+            echo "::add-mask::$BACKUP_DB_URL_SECRET"
+            echo "BACKUP_DB_URL=$BACKUP_DB_URL_SECRET" >> "$GITHUB_ENV"
+            BACKUP_DB_URL=set
+          fi
+          if [ -z "$BACKUP_DB_URL" ] && [ -n "$BACKUP_DB_PASSWORD" ]; then
+            if ! printf '%s' "$BACKUP_DB_PASSWORD" | grep -Eq '^[A-Za-z0-9]{16,}$'; then echo "::error::BACKUP_DB_PASSWORD must be 16+ letters and digits only"; exit 1; fi
+            echo "::add-mask::$BACKUP_DB_PASSWORD"
+            echo "BACKUP_DB_URL=postgresql://gc_backup.vcuiutyfuuwgubfyvtjo:${BACKUP_DB_PASSWORD}@aws-1-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=require" >> "$GITHUB_ENV"
+            BACKUP_DB_URL=set
+          fi
           if [ -z "$BACKUP_DB_URL" ] || [ -z "$BACKUP_PASSPHRASE" ]; then
-            echo "::warning::Backups are not set up yet: add the BACKUP_DB_URL and BACKUP_PASSPHRASE repository secrets (docs/RUNBOOK.md, Backups)."
+            echo "::warning::Backups are not set up yet: add the BACKUP_DB_PASSWORD and BACKUP_PASSPHRASE repository secrets (docs/RUNBOOK.md, Backups)."
             echo "ready=false" >> "$GITHUB_OUTPUT"
           else
             if [ ${#BACKUP_PASSPHRASE} -lt 20 ]; then echo "::error::BACKUP_PASSPHRASE must be at least 20 characters"; exit 1; fi
