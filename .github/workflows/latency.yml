@@ -1,0 +1,27 @@
+name: latency-probe
+# Measures dashboard (bootstrap) latency from a US runner, with and without pinning the edge function to the
+# database region (ap-south-1). Read-only: uses the reserved ci-* workspace, which refuses writes.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compare routing
+        run: |
+          set -e
+          U="https://vcuiutyfuuwgubfyvtjo.supabase.co/functions/v1/growth-center"
+          B='{"action":"bootstrap","ws":"ci-latency-probe1","as_of":"2025-03-15"}'
+          for mode in default pinned default pinned default pinned default pinned default pinned default pinned; do
+            url="$U"; [ "$mode" = pinned ] && url="$U?forceFunctionRegion=ap-south-1"
+            out=$(curl -s -o /dev/null -D /tmp/h -w '%{http_code} %{time_total}' -X POST -H 'Content-Type: application/json' -d "$B" "$url")
+            region=$(grep -i '^x-sb-edge-region' /tmp/h | tr -d '\r' | awk '{print $2}')
+            echo "$mode $region $out" | tee -a /tmp/res.txt
+            sleep 3
+          done
+          echo "--- median seconds"
+          for mode in default pinned; do
+            grep "^$mode " /tmp/res.txt | awk '{print $4}' | sort -n | awk -v m=$mode '{a[NR]=$1} END {print m, a[int((NR+1)/2)]}'
+          done
