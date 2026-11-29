@@ -1,0 +1,13 @@
+name: pooler-probe
+# One-off: find which Supabase pooler host serves this project, using a deliberately wrong password (no secret involved).
+on: workflow_dispatch
+permissions: { contents: read }
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          for h in aws-0-ap-south-1 aws-1-ap-south-1; do
+            out=$(PGPASSWORD=not-the-password PGCONNECT_TIMEOUT=10 psql "host=$h.pooler.supabase.com port=5432 user=gc_backup.vcuiutyfuuwgubfyvtjo dbname=postgres sslmode=require" -c 'select 1' 2>&1 | head -1)
+            echo "$h => $out"
+          done
