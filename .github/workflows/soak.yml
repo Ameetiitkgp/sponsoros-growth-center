@@ -1,0 +1,26 @@
+name: soak-test
+# Sustained mixed load against the live API (manual only). See tests/soak/soak.mjs for the mix and pass criteria.
+on:
+  workflow_dispatch:
+    inputs:
+      minutes: { description: "Duration in minutes", default: "10" }
+      rps: { description: "Requests per second", default: "4" }
+permissions:
+  contents: read
+jobs:
+  soak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - name: Run soak
+        env:
+          MINUTES: ${{ github.event.inputs.minutes }}
+          RPS: ${{ github.event.inputs.rps }}
+          RUN_ID: ${{ github.run_id }}
+        run: node tests/soak/soak.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: soak-summary, path: soak-summary.json }
